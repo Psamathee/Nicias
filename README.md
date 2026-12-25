@@ -180,58 +180,58 @@ MIT License，详见 [LICENSE](LICENSE)。
 
 # Nicias (English)
 
-Nicias is a native macOS productivity launcher and node-graph workflow workbench written in Swift / AppKit.
+Nicias is a native macOS launcher with a visual workflow editor built in Swift using AppKit.
 
-It is inspired by Alfred's quick panel and workflow philosophy, but it is a completely independent implementation (built by bossing AI around).
+Alfred inspired the quick panel and workflows. Nicias was built independently (with a little help from an AI I bossed around).
 
-- Menu-bar app (no Dock icon); press `⌥Space` to open the main panel
-- Native search field + expandable result list + right-hand preview pane
-- Configurable web and local file search results
-- Built-in calculator
-- Built-in Apple Music library (`⌃⌘↩`)
-- Visual node-graph workbench: hotkey triggers, keyword triggers, shell / bundled scripts, screenshot / Apple Music actions, clipboard / notification / speech / open URL / palette output
-- `.nicias` single-file workflow packages: double-click to open, built-in extraction, custom document icon
-- [Nicias monogram](NiciasSource/Artwork/IconPreview.png) on an ink-grey tile for the app and an ivory quill on a dark scroll for `.nicias` archives
+- Nicias lives in the menu bar and stays out of the Dock. Press `⌥Space` to open the main panel.
+- Search from a native text field, expand results, and preview them on the right.
+- Choose from Bing, Google, Baidu, DuckDuckGo, custom search URLs, and local files.
+- Calculate expressions directly in the panel.
+- Browse your Apple Music library with `⌃⌘↩`. You can change or disable this shortcut.
+- Connect hotkeys and keywords to scripts, screenshots, Music controls, clipboard actions, notifications, speech, links, and panel results.
+- Double-click a single-file `.nicias` package to import it, or extract it from the workbench.
+- The [Nicias icons](NiciasSource/Artwork/IconPreview.png) combine a scroll and quill into the letter N. The app uses an ink-gray background. Workflow archives use a dark scroll and pale quill on paper white.
 
 ## Requirements & Build
 
 - macOS 13 or later
 - Apple Silicon (the build script targets `arm64-apple-macos13.0`; Intel users can change the target architecture in `scripts/build.sh`)
 - Xcode Command Line Tools with Swift 6.2 or later. The app and icon renderer build in Swift 6 mode with complete concurrency checking.
-- Importing the four bundled workflows requires Nicias 1.1.7 or later, Rust and Xcode Command Line Tools.
+- Importing the four bundled workflows requires Nicias 1.1.7 or later, Rust and Xcode Command Line Tools. Workflows without a Rust build manifest do not require Rust for import.
 
 ```bash
 ./scripts/release.sh
 ```
 
-The script renders both icon families with Image I/O and replaces the release directory after offline tests and signature checks on both the app and its extracted ZIP copy pass.
+The script uses Image I/O to render the app and document icons. It runs the offline tests, verifies the app signature, then extracts the ZIP and checks the signature again. Only after all checks pass does it replace `release/`.
 
-The build output is `release/Nicias.app`. Ad hoc builds may need renewed macOS privacy permissions after updates. Set `NICIAS_SIGN_IDENTITY` to the same installed code signing identity on each build to keep the signing identity consistent.
+The app is built at `release/Nicias.app`. The default ad hoc signature can cause macOS to request permissions again after an update. To keep a consistent signing identity, set `NICIAS_SIGN_IDENTITY` to the same signing identity in your keychain for each build. If the previous release used a certificate, the script stops when this variable is missing.
 
 ## First Run
 
 1. Open `Nicias.app` and press `⌥Space` to bring up the main panel.
-2. Type `wb` / `工作台` to open the workbench; click "Import…" to import the bundled `.nicias` packages, or create a blank workflow and build your own.
-3. Fill in your API keys / service addresses in the workflow's "Edit Environment Variables" panel (all secrets stay inside that workflow package).
-4. Grant permissions as needed:
-   - **Accessibility**: selected-text input, double-tap modifier triggers, auto-paste
-   - **Screen Recording**: screenshot actions in workflows
-   - **Automation → Music**: music library playback, Apple Music action cards
+2. Type `wb` or `工作台` to open the workbench. Drag packages from [Add_on](Add_on/) into the window, click **Import…**, or create a blank workflow.
+3. Select a workflow and open **Edit Environment Variables** to enter any required API keys and service URLs. Nicias stores these values in the installed workflow package.
+4. Grant permissions as needed.
+
+   - **Accessibility** enables selected-text input, double-tap modifier triggers, and automatic pasting.
+   - **Screen Recording** enables screenshot actions.
+   - **Automation → Music** lets the library and workflow cards control Music.
 
 ## Main Panel
 
-- **Empty panel**: only the search field and an "Open Workbench" entry.
-- **Default search** starts with Bing, Google and local files. Use Settings → Default Results to reorder or hide rows, select a preset such as Baidu, or add a custom search URL with `{query}` as the search term.
-- **Built-in features** can be switched on and off in General. The main panel and music library shortcuts are editable. Clearing a shortcut keeps its menu item available.
-- **`find keyword`**: search local files directly.
-- **Built-in calculator**: enter expressions like `1+2*3`, `(1+2)^2`, `sqrt(16)`, `50%`, `log(8, 2)`; the result is pinned at the top, `↵` copies it, `⇧↵` previews it; `=42` forces evaluation.
-- **Music library `⌃⌘↩`**:
-  - Local library is organized as an Album → Song hierarchy;
-  - An artist hit lists all albums by that artist (collapsed; `⇧` expands all songs); a song hit auto-expands the matching album and shows matching tracks; album-only hits stay collapsed;
-  - The right pane shows large artwork, artist, album, duration, track number, album track count, format, etc.;
-  - `↵` creates a temporary playback queue in current album order, so Music's next / previous commands follow the album order;
-  - The index lives only in memory; no database or cache files are written, and audio bodies are never read.
-- **Panel layout**: rows support Markdown rich titles, inline SF Symbols, a `subtitle1 / subtitle2 = 65 : 10 : 25` layout, two-line truncation, `⇧` to expand full content, and a dark translucent WebKit preview pane on the right.
+- **Empty panel** shows the search field and an **Open Workbench** entry.
+- **Default results** start with Bing, Google, and local files. To put Baidu first, open **Settings → Default Results**, choose **Presets → Baidu** in the first row, and click **Save**. You can toggle or reorder rows, add or remove sites, and edit names and URLs. Use `{query}` for the search term, as in `https://www.baidu.com/s?wd={query}`.
+- **Settings → General** lets you toggle the music library, calculator, and file search independently. You can also change or clear the panel and library shortcuts. Both remain available from the menu. Configure workflow shortcuts separately in the workbench.
+- **File search** accepts `find keyword` to search local files directly.
+- **Calculator** evaluates expressions such as `1+2*3`, `(1+2)^2`, `sqrt(16)`, `50%`, and `log(8, 2)`. Press `↵` to copy the top result or `⇧↵` to preview it. Start with `=` to force evaluation, as in `=42`.
+- **Music library** opens with `⌃⌘↩` by default.
+  - Browse tracks by album. An artist match lists all of that artist’s albums collapsed. Press `⇧` to see all tracks. A song match expands its album to show matching tracks. Albums that match only by title stay collapsed.
+  - The preview shows artwork, artist, album, duration, track number, track count, and format.
+  - Multi-disc albums sort by disc number, then track number. Pressing `↵` reuses the album queue when possible. The Assistant workflow’s previous and next shortcuts work across disc boundaries.
+  - The index stays in memory. Indexing reads no audio data and writes no database or cache files.
+- **Results** support Markdown titles, inline SF Symbols, and a 65:10:25 layout. Text is limited to two lines until you press `⇧` to expand it. A dark, translucent WebKit pane displays previews on the right.
 
 ## Workbench
 
@@ -252,12 +252,11 @@ The build output is `release/Nicias.app`. Ad hoc builds may need renewed macOS p
 - The menu bar item "Extract .nicias Archive…" or the workbench "Extract…" button unpacks a `.nicias` file into a same-named folder.
 - On export, environment variables with "Export value" unchecked keep only their key, and their values are cleared.
 
-- Workflows with `scripts/rust-build.json` map each Rust source filename to a list of output filenames. Approve trusted sources once per import batch. Nicias builds the tools locally in the background and excludes the generated `bin/` from exports. Ordinary packages retain their existing behavior.
-- Confirming deletion removes the selected installation and its settings immediately. The external source archive remains intact.
+- Click the trash icon to review the workflow name and installation path. Confirming permanently deletes that directory, including its settings and keys. The original archive stays intact.
 
-## Bundled Workflows (`附录/`)
+## Bundled Workflows ([Add_on](Add_on/))
 
-The following `.nicias` packages are bundled with this repository; import them to view, edit, and export them in the workbench. **All environment variable values in these packages are empty** — for first-time use, go to Workbench → the workflow → "Edit Environment Variables" and enter your own keys.
+Import these four workflows to inspect, edit, or export them in the workbench. **All environment variable values are blank.** Select each workflow and click **Edit Environment Variables** to enter your own credentials.
 
 ### `Assistant.nicias`
 
@@ -290,15 +289,40 @@ The following `.nicias` packages are bundled with this repository; import them t
 - Rust source is in `scripts/Trans_MyDict.rs`
 - Note: to use this workflow, host the `poxenstuaio/mydict` service on your own server and import dictionaries such as Oxford English-Chinese and Duden German-English; this enables English-Chinese, German-English, and Latin-English translation.
 
+### Rust Source Packages
+
+The four bundled archives contain only workflow configuration, Rust source files, and a build manifest. Verify the source and choose **Trust and Compile** once per batch. The bottom bar shows progress and lets you cancel. Each package installs independently. If one fails to compile, previously installed workflows remain available. Extracting an archive alone never starts a build.
+
+The manifest at `scripts/rust-build.json` maps each source file to one or more output names in `bin/`. The OCR workflow uses this mapping.
+
+```json
+{
+  "Trans_VisionOCR.rs": ["local_ocr"],
+  "Trans_TencentOCR.rs": ["tencent_ocr"]
+}
+```
+
+- Use **Add Resources…** to place the manifest and source files in `scripts/`. A package can declare up to 32 outputs. Each source must compile independently with `rustc --edition 2021 -O`. Nicias runs no Cargo tasks, installation scripts, custom build commands, or newly built programs during compilation.
+- Workflow commands keep their existing paths, such as `./bin/local_ocr`. Exports omit the generated `bin/` directory. If it contains undeclared files, Nicias stops the export and displays a warning. Packages without a manifest retain their original import and export behavior.
+- To convert an older installation while keeping its local settings, extract the matching new archive, add its `rust-build.json` to the installed workflow with **Add Resources…**, then export it. Each new import creates a separate installation directory.
+
 ## Permissions & Privacy
 
-- Nicias requests Screen Recording and Accessibility directly from macOS. If the system shows no prompt, use Request Again in Settings → Permissions. You can also copy the running app’s path and paste it into the system file chooser with Shift-Command-G. Retry the original action after granting permission.
-- The Automation row can open Music and request access without starting playback.
+Open **Settings → Permissions** to check the running version, app path, and authorization status. For screenshot shortcuts, expand **Screenshot Workflow Shortcuts** under **Settings → General → Global Shortcuts**.
 
-- The app itself stores no API keys and does not use the Keychain; settings include shortcuts, search URL templates, feature switches, auto-paste and login preferences. Keep secrets out of search URLs.
-- Workflow fixed environment variables are stored in `workflow.json` inside the corresponding `.nicias` package; check the "Export value" toggles before sharing exports so you do not leak keys.
-- The music library index lives only in memory and creates no cache or database files.
-- Launch at login is implemented via the `~/Library/LaunchAgents/local.nicias.Nicias.login.plist` login item, toggled in Settings… → General.
+- **Request Again** retries a missing permission. The first Screen Recording request uses ScreenCaptureKit without taking a screenshot or saving a window list. Retries use Core Graphics. Accessibility retries send a fresh system request. **Go to Settings** only opens the relevant pane.
+- **Nicias missing from the list?** Click **Copy App Path**. In the Screen Recording or Accessibility pane, click **+**, press `⇧⌘G` in the file chooser, paste the path, and confirm. Then turn on access.
+- **Automation → Music** lets you request control directly. Clicking **Request Access** opens Music if needed without playing or skipping a track.
+- **A Screen Recording prompt** means the shortcut worked. If the switch is already on, quit all copies of Nicias and reopen the current version. If access still fails, remove the old entry under **System Settings → Privacy & Security → Screen & System Audio Recording**. Add the current app with **+**, enable access, and restart Nicias.
+- **Unregistered shortcuts** may conflict with macOS or another app. Resolve the conflict and retry registration. Each key combination appears once, with a count of duplicate triggers. Workflow order determines priority.
+- **Testing Capture and OCR** is safe to cancel with `Esc` when the crosshair appears. Confirming a selection runs OCR. The `⌃2` workflow sends the selected region to Tencent Cloud.
+
+### Stored Data
+
+- App preferences include shortcuts, search URL templates, feature toggles, automatic pasting, and login settings. Nicias does not store API keys in app preferences or use Keychain. Keep secrets out of search URLs.
+- Each installed workflow stores its environment variables in `workflow.json`. Review **Export Value** for each variable before sharing a package.
+- The music index stays in memory and creates no cache or database files.
+- Toggle **Launch at Login** in **Settings → General**. The login item lives at `~/Library/LaunchAgents/local.nicias.Nicias.login.plist`.
 
 ## Repository Layout
 
@@ -307,12 +331,15 @@ Nicias/
 ├── README.md
 ├── LICENSE
 ├── .gitignore
+├── VERSION
+├── scripts/               # Build and release scripts
 ├── NiciasSource/          # App source
 │   ├── Sources/           # Swift sources
+│   ├── Artwork/           # Icon previews and design notes
 │   ├── Tools/             # Icon generation scripts
 │   ├── build.command
 │   └── Info.plist
-└── 附录/                  # Bundled workflow packages
+└── Add_on/                # Bundled workflow packages
     ├── Assistant.nicias
     ├── Capture and OCR.nicias
     ├── DeepSeek Translation.nicias
@@ -324,16 +351,3 @@ Nicias/
 MIT License — see [LICENSE](LICENSE).
 
 ---
-
-<p align="center">
-  <a href="#zh">中文</a> | <a href="#en">English</a>
-</p>
-
-
-## macOS 发布包
-
-在项目根目录运行 `./scripts/release.sh`，重新编译并打包 macOS 应用。脚本验证签名、压缩并解压复验，将结果放入 `release/`。
-
-- `Nicias.app` 供本机运行。
-- `Nicias-<版本>-macOS-<架构>.zip` 和对应的 `.zip.sha256` 供上传 GitHub Releases。
-- 版本默认读取 `VERSION`。传入版本号可在成功后更新该文件，例如 `./scripts/release.sh 1.2.3`。每次构建成功后，`release/` 只保留本次输出。脚本不执行公证，也不会自动上传。
