@@ -2,217 +2,9 @@ import AppKit
 import Carbon
 import ApplicationServices
 
-// MARK: - Global hotkeys (Carbon)
-
-struct HotKeyRegistration {
-    let slot: UInt32
-    let combo: KeyCombo
-    let label: String
-}
-
-final class HotKeyManager {
-    static let shared = HotKeyManager()
-    var onPress: ((UInt32) -> Void)?
-
-    private var refs: [UInt32: EventHotKeyRef] = [:]
-    private var handlerRef: EventHandlerRef?
-    private var installed = false
-
-    private init() {}
-
-    private func installHandlerIfNeeded() {
-        guard !installed else { return }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let callback: EventHandlerUPP = { _, event, _ in
-            var hkID = EventHotKeyID()
-            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                                           EventParamType(typeEventHotKeyID), nil,
-                                           MemoryLayout<EventHotKeyID>.size, nil, &hkID)
-            if status == noErr {
-                let slot = hkID.id
-                DispatchQueue.main.async {
-                    HotKeyManager.shared.onPress?(slot)
-                }
-            }
-            return noErr
-        }
-        let status = InstallEventHandler(GetApplicationEventTarget(), callback, 1, &spec, nil, &handlerRef)
-        installed = (status == noErr)
-    }
-
-    @discardableResult
-    func apply(_ registrations: [HotKeyRegistration]) -> [String] {
-        installHandlerIfNeeded()
-        unregisterAll()
-        var errors: [String] = []
-        for reg in registrations {
-            var ref: EventHotKeyRef?
-            let id = EventHotKeyID(signature: OSType(0x504C474D), id: reg.slot) // 'PLGM'
-            let status = RegisterEventHotKey(reg.combo.keyCode, reg.combo.modifiers, id, GetApplicationEventTarget(), 0, &ref)
-            if status == noErr, let ref = ref {
-                refs[reg.slot] = ref
-            } else {
-                errors.append("\(reg.label)（\(reg.combo.display)）注册失败，可能已被系统或其他应用占用")
-            }
-        }
-        return errors
-    }
-
-    func unregisterAll() {
-        for (_, ref) in refs { UnregisterEventHotKey(ref) }
-        refs.removeAll()
-    }
-}
-
-// MARK: - Double-tap modifier keys
-
-final class DoubleTapMonitor {
-    static let shared = DoubleTapMonitor()
-    var onDoubleTap: ((DoubleTapKey) -> Void)?
-
-    private struct KeyState {
-        var isDown = false
-        var clean = false
-        var keyPressed = false
-        var suppressRelease = false
-    }
-
-    // Physical modifier keyCode → (modifier flag, emitted key token)
-    private let keySpecs: [UInt16: (mask: CGEventFlags, key: DoubleTapKey)] = [
-        58: (.maskAlternate, .optionLeft),   // kVK_Option
-        61: (.maskAlternate, .optionRight),  // kVK_RightOption
-        55: (.maskCommand, .command),        // kVK_Command
-        54: (.maskCommand, .command),        // kVK_RightCommand
-        59: (.maskControl, .control),        // kVK_Control
-        62: (.maskControl, .control),        // kVK_RightControl
-        56: (.maskShift, .shift),            // kVK_Shift
-        60: (.maskShift, .shift)             // kVK_RightShift
-    ]
-
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
-    private var states: [UInt16: KeyState] = [:]
-    private var lastReleaseTimes: [UInt16: CFTimeInterval] = [:]
-
-    var isRunning: Bool { tap != nil }
-
-    func start() -> Bool {
-        if tap != nil { return true }
-        guard AXIsProcessTrusted() else { return false }
-        let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue) | (CGEventMask(1) << CGEventType.keyDown.rawValue)
-        guard let newTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                             eventsOfInterest: mask, callback: doubleTapCallback, userInfo: nil) else {
-            return false
-        }
-        let newSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), newSource, .commonModes)
-        CGEvent.tapEnable(tap: newTap, enable: true)
-        tap = newTap
-        source = newSource
-        return true
-    }
-
-    func stop() {
-        if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let source = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil
-        source = nil
-        states.removeAll()
-        lastReleaseTimes.removeAll()
-    }
-
-    private func hasOtherModifier(_ flags: CGEventFlags, besides mask: CGEventFlags) -> Bool {
-        let relevant: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-        return !flags.intersection(relevant).subtracting(mask).isEmpty
-    }
-
-    fileprivate func handleTapEvent(type: CGEventType, event: CGEvent) {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }
-            return
-        }
-        if type == .keyDown {
-            // Pressing a real key between two modifier taps means it's a shortcut, not a double-tap.
-            for (code, var state) in states where state.isDown && state.clean {
-                state.keyPressed = true
-                states[code] = state
-            }
-            lastReleaseTimes.removeAll()
-            return
-        }
-        guard type == .flagsChanged else { return }
-        let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        guard let spec = keySpecs[code] else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        var state = states[code] ?? KeyState()
-        let down = event.flags.contains(spec.mask)
-        let otherMods = hasOtherModifier(event.flags, besides: spec.mask)
-
-        if down && !state.isDown {
-            state.isDown = true
-            state.keyPressed = false
-            state.clean = !otherMods
-            state.suppressRelease = false
-            if state.clean, let last = lastReleaseTimes[code], now - last > 0.01, now - last <= 0.45 {
-                lastReleaseTimes[code] = 0
-                state.suppressRelease = true
-                let key = spec.key
-                DispatchQueue.main.async { [weak self] in self?.onDoubleTap?(key) }
-            } else if !state.clean {
-                lastReleaseTimes[code] = 0
-            }
-        } else if !down && state.isDown {
-            state.isDown = false
-            if state.suppressRelease {
-                state.suppressRelease = false
-                lastReleaseTimes[code] = 0
-            } else if state.clean && !state.keyPressed && !otherMods {
-                lastReleaseTimes[code] = now
-            } else {
-                lastReleaseTimes[code] = 0
-            }
-        }
-        states[code] = state
-    }
-}
-
-private func doubleTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
-    DoubleTapMonitor.shared.handleTapEvent(type: type, event: event)
-    return Unmanaged.passUnretained(event)
-}
-
-// MARK: - Permissions
-
-enum Permissions {
-    static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
-    static var accessibility: Bool { AXIsProcessTrusted() }
-
-    @discardableResult
-    static func requestAccessibility(prompt: Bool) -> Bool {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
-        return AXIsProcessTrustedWithOptions(options)
-    }
-
-    @discardableResult
-    static func requestScreenRecording() -> Bool {
-        CGRequestScreenCaptureAccess()
-    }
-
-    static func openScreenRecordingSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-}
-
 // MARK: - Clipboard / selection / auto paste
 
+@MainActor
 enum ClipboardHelper {
     static func copy(_ text: String) {
         let pb = NSPasteboard.general
@@ -225,6 +17,7 @@ enum ClipboardHelper {
     }
 }
 
+@MainActor
 enum SelectionReader {
     static func axSelectedText() -> String? {
         guard AXIsProcessTrusted() else { return nil }
@@ -301,11 +94,19 @@ enum SelectionReader {
     }
 }
 
+@MainActor
 enum AutoPaste {
-    static func paste(after delay: TimeInterval = 0.2) {
-        guard AXIsProcessTrusted() else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard let source = CGEventSource(stateID: .hidSystemState),
+    private static let pending = AppTasks()
+
+    static func cancelPending() { _ = pending.shutdown() }
+
+    static func paste(after delay: TimeInterval = 0.2) -> Bool {
+        guard Permissions.accessibility else {
+            PermissionGuide.shared.offer(.accessibility)
+            return false
+        }
+        pending.run(after: .seconds(delay)) {
+            guard AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
                   let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
                 return
@@ -316,11 +117,13 @@ enum AutoPaste {
             usleep(10_000)
             up.post(tap: .cghidEventTap)
         }
+        return true
     }
 }
 
 // MARK: - Speech
 
+@MainActor
 final class SpeechService {
     static let shared = SpeechService()
     private var synth: NSSpeechSynthesizer?
@@ -341,6 +144,11 @@ final class SpeechService {
         }
     }
 
+    func stop() {
+        synth?.stopSpeaking()
+        synth = nil
+    }
+
     func speak(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
@@ -359,6 +167,7 @@ final class SpeechService {
     }
 }
 
+@MainActor
 final class AudioService {
     static let shared = AudioService()
 
@@ -376,31 +185,37 @@ final class AudioService {
             return
         }
         HUDController.shared.show(symbol: "speaker.wave.2.fill", title: "正在获取发音", message: snippet(t, limit: 50), tint: .systemPurple, duration: 1.2)
-        Task.detached(priority: .userInitiated) {
+        tasks.run {
             do {
-                var req = URLRequest(url: url, timeoutInterval: 10)
-                req.httpMethod = "GET"
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, http.statusCode == 200, data.count > 1000 else {
-                    throw AppError("发音下载失败")
-                }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-voice-\(UUID().uuidString).mp3")
-                try data.write(to: file)
-                defer { try? FileManager.default.removeItem(at: file) }
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-                p.arguments = [file.path]
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = FileHandle.nullDevice
-                try p.run()
-                p.waitUntilExit()
+                try await Self.play(url)
             } catch {
-                DispatchQueue.main.async {
-                    HUDController.shared.show(symbol: "speaker.slash.fill", title: "在线发音失败", message: "已改用系统朗读", tint: .systemOrange)
-                    SpeechService.shared.speak(t)
-                }
+                guard !Task.isCancelled else { return }
+                HUDController.shared.show(symbol: "speaker.slash.fill", title: "在线发音失败", message: "已改用系统朗读", tint: .systemOrange)
+                SpeechService.shared.speak(t)
             }
         }
+    }
+
+    private let tasks = AppTasks()
+
+    func shutdown() -> [Task<Void, Never>] {
+        SpeechService.shared.stop()
+        return tasks.shutdown()
+    }
+
+    private nonisolated static func play(_ url: URL) async throws {
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "GET"
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200, data.count > 1000 else {
+            throw AppError("发音下载失败")
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-voice-\(UUID().uuidString).mp3")
+        try data.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let result = try await WorkflowProcess.capture(executable: URL(fileURLWithPath: "/usr/bin/afplay"),
+                                                       arguments: [file.path], timeout: 120)
+        guard result.exitCode == 0 else { throw AppError("发音播放失败") }
     }
 }
 
@@ -411,6 +226,7 @@ final class HUDPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+@MainActor
 final class HUDController {
     static let shared = HUDController()
     private var panel: HUDPanel?
@@ -496,20 +312,18 @@ final class HUDController {
         return p
     }
 
-    func show(symbol: String, title: String, message: String, tint: NSColor = .systemGreen, duration: TimeInterval = 2.4) {
-        if !Thread.isMainThread {
-            DispatchQueue.main.async { self.show(symbol: symbol, title: title, message: message, tint: tint, duration: duration) }
-            return
-        }
+    func show(symbol: String? = nil, title: String, message: String, tint: NSColor = .systemGreen, duration: TimeInterval = 2.4) {
+        guard !CommandLine.arguments.contains("--self-test") else { return }
         let p = panel ?? makePanel()
         panel = p
         hideWork?.cancel()
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+        if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
             iconView?.image = img.withSymbolConfiguration(cfg)
             iconView?.contentTintColor = tint
         } else {
-            iconView?.image = nil
+            iconView?.contentTintColor = nil
+            iconView?.image = NSApp.applicationIconImage
         }
         titleLabel?.stringValue = title
         messageLabel?.stringValue = message
@@ -523,14 +337,15 @@ final class HUDController {
             ctx.duration = 0.16
             p.animator().alphaValue = 1
         }
-        let work = DispatchWorkItem { [weak self, weak p] in
+        let work = DispatchWorkItem { [weak p] in
             guard let p = p else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.25
                 p.animator().alphaValue = 0
             }, completionHandler: {
-                p.orderOut(nil)
-                _ = self
+                Task { @MainActor in
+                    if p.alphaValue == 0 { p.orderOut(nil) }
+                }
             })
         }
         hideWork = work

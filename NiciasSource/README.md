@@ -1,16 +1,18 @@
 # Nicias
 
-原生 macOS 菜单栏效率启动器 + 节点图 workflow 工作台。名字取自尼基阿斯（Nicias）。图标采用扁平矢量风格：应用图标为深蓝底羊皮纸卷轴 + 羽毛笔，`.nicias` 归档图标为深青底卷轴 + 工作流节点图。
+原生 macOS 菜单栏效率启动器 + 节点图 workflow 工作台。名字取自尼基阿斯（Nicias）。[图标](Artwork/IconPreview.png)将卷轴和羽毛笔合成字母 N，右下角盖一枚朱红回纹印。菜单栏使用随系统外观变色的单色版本。
 
-- 应用：`../Nicias.app`（双击运行，无 Dock 图标，常驻菜单栏图标）
+- 应用：`../release/Nicias.app`（双击运行，无 Dock 图标，常驻菜单栏图标）
 - 源码：`NiciasSource/`
 - 构建：在 `NiciasSource/` 下执行 `./build.command`
-- 自测：`../Nicias.app/Contents/MacOS/Nicias --self-test`（加 `--online` 同时验证在线接口）
+- 自测：`../release/Nicias.app/Contents/MacOS/Nicias --self-test`。发布脚本会自动在临时目录运行离线自测，在线服务需单独验证。
+
+构建需要 Swift 6.2 或更高版本。应用使用 Swift 6 语言模式和完整并发检查，部署目标为 macOS 13。自测使用模拟剪贴板和图标，避免依赖用户的桌面会话。
 
 ## 首次使用
 
 1. 双击 `Nicias.app`。首次启动是干净的：不会自动生成 workflow，也不会自动导入任何东西。工作台是空的，需要你在工作台「导入…」里逐个导入 `.nicias` 资源包，或在「新建」里从零搭建。
-2. 按 `⌥Space` 唤出主面板。空面板只显示输入对话框和「打开工作台」；输入任意内容会给出 Bing 搜索、Google 搜索、本地文件搜索三个默认选项，输入合法算式时最上方还会出现计算器结果；`↑↓` 选择，`↵` 执行。
+2. 按 `⌥Space` 唤出主面板。空面板只显示输入对话框和「打开工作台」；普通搜索按「设置 → 默认结果」的顺序显示，输入合法算式时最上方还会出现计算器结果；`↑↓` 选择，`↵` 执行。
 3. 面板输入 `wb` / `workbench` / `工作台`，或菜单栏图标 →「工作台…」/ 主菜单 `⌘E`，打开节点图画布。
 4. 第一次使用工作流里的截图动作卡片时授予「屏幕录制」权限；使用选中文字输入 / 双击修饰键 / 自动粘贴时授予「辅助功能」权限。可在 设置… → 权限 里授权。第一次播放音乐库歌曲或运行「Apple Music」动作卡片时，系统会询问是否允许 Nicias 控制「音乐」，请到 系统设置 → 隐私与安全性 → 自动化 里允许。
 5. API 密钥、服务地址等全部在各 workflow 的「固定环境变量」里自行添加（工作台 → 编辑环境变量），脚本用 `$KEY` 读取；应用本身不再保存任何翻译 / OCR 密钥，也没有钥匙串配置。
@@ -18,11 +20,11 @@
 ## 主面板基础行为
 
 - **空面板**：只有输入框和一条「打开工作台」，不再显示快捷动作 / 设置等任何条目（设置仍在菜单栏图标菜单里）。
-- **任意输入**：只要不是保留命令（`settings` / `wb`）或已启用 workflow 的关键字，就显示三条默认结果：
+- **任意输入**：未命中命令或工作流时，初始设置提供以下结果。
   1. **Bing 搜索「输入」**：回车用系统默认浏览器打开，已运行的浏览器会新建标签页；
   2. **Google 搜索「输入」**：同上；
   3. **在 Mac 上查找「输入」**：高亮时按 `⇧`（或回车）让这一条的圆角矩形向下展开，内部列出本地文件子条目；再按 `⇧` 收起。
-- **本地文件展开**：文件条目直接嵌在第三项展开后的圆角矩形里，面板随子条目数量向下长高（受屏幕高度限制，超出后可用滚轮 / 方向键滚动，选中子条目会自动滚进可视区）；`↑↓` 在子条目间移动，回车或鼠标单击文件即可在 Finder 中显示。
+- **本地文件展开**：文件条目直接嵌在本地文件行展开后的圆角矩形里，面板随子条目数量向下长高（受屏幕高度限制，超出后可用滚轮 / 方向键滚动，选中子条目会自动滚进可视区）；`↑↓` 在子条目间移动，回车或鼠标单击文件即可在 Finder 中显示。
 - **文件选中**：`↑↓` 选中文件后回车，或直接用鼠标单击文件条目，都会在 Finder 中打开所在目录并选中该文件（`activateFileViewerSelecting`）。
 - **`find` 前缀**：`find 关键词` 直接进入本地文件搜索；`find`（无参数）显示用法提示。多个关键词按 AND 匹配文件名/显示名。
 - **文件搜索范围**：通过 macOS Spotlight（`mdfind`）的家目录 + `/Applications` + `/System/Applications` 范围搜索 `kMDItemFSName` / `kMDItemDisplayName`，结果按精确/前缀匹配、路径深度、修改时间排序，最多返回 60 条。
@@ -39,7 +41,7 @@
 
 ## 内置计算器
 
-主面板直接输入算式即可计算，结果条目固定出现在最上方，下方仍保留 Bing / Google / 本地文件搜索选项。
+开启计算器时，算式结果显示在最上方，下方按设置列出启用的默认结果。
 
 - **触发**：输入包含数字和数学符号的表达式（如 `1+2*3`、`(1+2)*3`、`sqrt(16)`、`2^10`、`50%`、`2pi`）；也可以用 `=` 前缀强制计算（如 `=42`、`= 2*3`）。普通单词和裸数字（`hello`、`42`）不会抢占 workflow / 搜索。
 - **运算支持**：`+ - * /`（也识别 `× ÷ −`）、幂 `^` / `**`、括号、一元正负号、隐式乘法（`2(3+4)`、`2pi`、`2sin(pi/2)`）、后缀 `%` 与阶乘 `!`、二元 `%` 取模（后面跟操作数时，如 `10 % 3`）。
@@ -48,9 +50,9 @@
 - **优先级**：保留命令（`settings` / `wb` / `find`）和 workflow 关键词触发优先；在输入过程中出现不完整算式（如 `1+`）时会留在默认搜索项，不会误触发默认回退 workflow。已安装默认回退查词 flow 时，完整算式仍由计算器接管。
 - **格式化**：整数与接近整数的结果不带 `.0`；浮点误差会收敛（`0.1+0.2` → `0.3`），普通范围显示最多 12 位有效数字，过大/过小使用科学计数法。
 
-## 音乐库（⌃⌘↩）
+## 音乐库（默认 ⌃⌘↩）
 
-按 `⌃⌘↩`（Control + Command + Return）打开内置 Apple Music 音乐库，菜单栏图标菜单里也有「音乐库」入口。
+默认按 `⌃⌘↩`（Control + Command + Return）打开内置 Apple Music 音乐库，菜单栏图标菜单里也有「音乐库」入口。
 
 - **专辑 → 歌曲层级**：主条目是专辑，展开后的子条目是具体歌曲。空搜索列出全部专辑（折叠，底部显示共多少张专辑 / 多少首歌）。
 - **搜索语义**：
@@ -60,11 +62,13 @@
   - **跨字段关键词**（例如 `delain frozen`）：按艺人 + 专辑或歌曲字段联合匹配，歌曲命中时同样展开对应专辑。
   - 同一专辑目录里的合唱 / feat. 曲目（艺人标签不同）会归入同一张专辑，不会拆成重复专辑。
 - **播放与操作**：`↑↓` 选择专辑或歌曲；专辑上 `↵` 进入歌曲（折叠专辑会先展开并选中第一首），歌曲上 `↵` 用系统「音乐」App 播放；`Esc` 关闭。
-- **按专辑顺序播放**：播放某首歌时，Nicias 会在 Music 里重建一个临时用户播放列表 `Nicias Queue`（按当前专辑的曲目顺序排好、关闭随机播放），再从选中的歌曲开始播放。这样 Music 的下一首 / 上一首，以及工作台里的「Apple Music · 下一首 / 上一首」动作卡片都会沿着当前专辑顺序切换。
+- **多碟排序** 按碟号、碟内曲号排列，支持 `1-03`、`2-01` 文件名和 `CD1`、`Disc 2` 目录。缺少编号时尝试读取音频标签。子行显示碟号，右侧预览按当前碟显示曲序，搜索只命中单曲时仍使用整张专辑。
+- **按专辑顺序播放** 先核对并复用 Nicias 标记的播放列表。换专辑时按专辑名批量匹配，再按本地文件路径确认顺序。不会清理没有标记的同名列表。新队列创建时会关闭随机播放。
+- **切歌** 使用 Assistant 工作流的上一首和下一首时，根据当前歌曲定位相邻曲目，支持跨碟，首尾会提示。若 Music 无法建立完整列表，Nicias 会提示并保留内存队列，此时可用 Nicias 快捷键切换，系统自动连播取决于 Music 的队列状态。
 - **专辑 / 歌曲层级配色**：展开专辑时，专辑标题行使用接近面板底色的低调表面和细描边；歌曲子条目使用稍亮的独立圆角背景，不再是一整块蓝色；选中的歌曲子条目才显示强调色。
 - **右侧预览**：高亮专辑时显示大专辑封面、专辑名、艺人、总时长、歌曲数量、平均时长和格式；高亮歌曲时显示歌曲封面、歌名、艺人、专辑、时长、曲目（第几首 / 专辑总曲目）、专辑曲目数和格式。没有内嵌封面的专辑会显示按专辑配色生成的渐变占位图。
-- **本地索引与性能**：首次打开时扫描 `~/Music/Music/Media.localized/Music`（以及非 localized / 旧 iTunes Media 目录，如果存在）里的音频文件，用 AVFoundation 读取标签元数据（歌名、艺人、专辑、时长），并发 8 路，实测约 2362 首 / 198 张专辑约 1–2 秒；结果只保存在内存（约 1MB 以内）。
-- **硬盘损耗**：不会重写或移动音乐文件，也不会生成数据库 / 缓存文件；只在首次打开时读取每个文件的标签头（几 KB 级别），之后封面只在选中专辑 / 歌曲时按需读取内嵌封面，并放入最多 24 张封面的内存缓存（上限约 64MB，关闭音乐库即清空）。67GB 的音频本体不会被扫描读取。相比落盘缓存，内存索引避免了额外写入和缓存过期问题，更适合长期使用。
+- **本地索引与性能** 首次打开时扫描 Music 和旧版 iTunes 的本地媒体目录，最多同时读取 8 个文件的元数据。专辑分组与顺序在内存中复用。
+- **封面缓存** 选中时在后台解码最长边 768 像素的缩略图，内存缓存限制为 24 张、64 MiB，关闭面板时清空。Nicias 不另存索引或封面。
 - **播放权限**：播放通过 AppleScript 调用 Music 的 `play` 命令，不会把已在媒体库里的文件重复导入；首次需要允许 Nicias 控制「音乐」（自动化权限）。如果拒绝过，运行时提示会告知去 系统设置 → 隐私与安全性 → 自动化 重新打开。
 
 ## 工作台：节点图画布
@@ -76,7 +80,9 @@
 - **右侧**：选中多张卡片时显示多选面板（批量复制/剪切/副本/粘贴/删除）；选中一张卡片时显示卡片参数和连线；点击空白处显示 workflow 基本设置、自定义图标、资源包内容和搭建提示
 - **底部**：状态、测试输入、测试运行、保存并生效
 
-修改停止约 0.5 秒后自动保存到资源包、重新注册热键并立即生效。
+工作流配置和包内脚本文本在停止编辑 0.55 秒后一起保存。切换工作流时，尚未写入的脚本按工作流 ID 和文件路径分别保留。测试运行、导出、关闭工作台或退出应用前，Nicias 会先提交待保存的修改。
+
+保存失败时，工作台会尝试恢复本批已写入的文件，保留内存草稿并在底部显示错误。修复问题后点击「保存并生效」即可重试。在成功保存前请勿强制退出应用。
 
 ### 新建卡片
 
@@ -91,7 +97,8 @@
 - **拖动卡片**：按住卡片拖动，位置保存在 `workflow.json` 的 `x/y`
 - **连线**：从一张卡片右侧圆点按住拖动，到另一张卡片左侧圆点松开；拖到合法输入口时目标卡片显示绿色描边
 - **选中 / 删除连线**：直接点击连线曲线（不只是中间的编辑按钮）即可选中；选中后按 `Delete/⌫` 删除，右侧会打开连线设置；也可以右键画布选择「删除已选连线」，或点连线设置里的垃圾桶
-- **分叉**：一张卡片的输出可以拉多条线到不同分支；同一张卡片在一次运行里只执行一次
+- **分叉与汇合** 按连线顺序逐个走完分支。多条路径汇合时，卡片只接收最先到达的输入，每次运行只执行一次。后到的连线会跳过，也不会再读取选区或剪贴板。
+- **输入快照** 分叉时，各分支继承上游已经读取的选区、剪贴板内容和连线参数。在一条分支上重新读取输入，只会更新这条路径的快照。若路径上没有剪贴板快照，脚本和引用 `{clipboard}` 的模板会读取当时的系统剪贴板。
 - **多触发器共用**：多个触发卡片可以连到同一个下游卡片，例如默认「智能翻译」里 4 个触发卡片共用同一个「智能翻译」卡片
 - **断开连线**：选中卡片，在右侧「连线」里点对应条目的 ×；或在卡片右键菜单选「断开所有连线」/「删除卡片」
 - **环路保护**：不能连出环，也不能重复连同一对卡片
@@ -101,7 +108,7 @@
 
 - **点选**：单击卡片选中；按住 `⌘` 或 `⇧` 再点卡片可追加/取消选中
 - **框选**：在画布空白处按住拖动拉出选框，框内（与选框相交）的卡片全部选中；按住 `⇧`/`⌘` 框选则追加到已有选择
-- **移动多张**：拖动任意一张已选卡片，所有已选卡片一起移动，位置同样保存到 `workflow.json`
+- **移动多张**：拖动任意一张已选卡片，所有已选卡片一起移动，到达画布边界时保持彼此的间距。位置保存在 `workflow.json`
 - **复制 / 剪切 / 粘贴**：`⌘C` / `⌘X` / `⌘V`，或用工具栏按钮、卡片右键菜单、右侧多选面板。只复制已选卡片以及**它们之间的内部连线**；连向未选卡片的线不会带走
 - **粘贴到其他 flow**：复制后切换到左侧另一个 workflow，在画布空白处右键「粘贴」，或直接 `⌘V` / 工具栏「粘贴 N」。新卡片会重新生成节点和连线 UUID，落在当前空白区域或鼠标/右键位置，并自动选中
 - **创建副本**：`⌘D` / 右键菜单，在当前 flow 里把已选卡片原地向右下偏移复制一份
@@ -127,7 +134,7 @@
   - **Subtitle2**：右侧检查器里的 `Subtitle2`（右下，可选）
   - **图标**：上方「卡片 / 面板条目图标」，留空时回退到 workflow 图标
   - 文本中可用 `{keyword}`、`{workflow}`、`{summary}` 占位符
-- **未匹配输入回退**：这是可选的兜底触发卡片：当面板输入不是保留命令、也没有匹配任何关键词时，才由它接管整段输入。它不需要关键词，但会优先于默认 Bing / Google / 本地文件搜索；普通流程一般不需要添加。如果希望这个兜底流程在面板里先显示自定义条目，同样可设置 Title / Subtitle1 / Subtitle2 / 图标。
+- **未匹配输入回退**：这是可选的兜底触发卡片：当面板输入不是保留命令、也没有匹配任何关键词时，才由它接管整段输入。它不需要关键词，但会优先于设置中的默认结果；普通流程一般不需要添加。如果希望这个兜底流程在面板里先显示自定义条目，同样可设置 Title / Subtitle1 / Subtitle2 / 图标。
 - **动作 · 截图**：调起系统框选截图（需要屏幕录制权限），把截图保存为临时 PNG 文件（`~/.../T/NiciasScreenshots/screenshot-*.png`，自动清理 24 小时前的旧图），输出的是这个文件路径字符串，而不是内嵌图片。后面接 Shell 卡片时用 `./bin/tencent_ocr $A $K` 即可直接拿到路径。
 - **动作 · Apple Music**：在新建卡片 → 动作 → Apple Music 的子菜单里直接选择具体子动作（播放 / 暂停、播放、暂停、下一首、上一首、音量增大 / 减小、静音 / 取消静音、音量最大、停止播放），也可以选中卡片后在右侧检查器用「子动作」下拉切换。卡片不会改写上游内容，连线键值参数也会原样透传，可以连续串联多个动作或接通知卡片；执行后标记为已产生副作用，单独作为热键流程末端时不会报「没有输出」。首次使用需要授予 Nicias「自动化 → 音乐」权限。
 - **复制到剪贴板与透传开关**：复制卡片会把**实际复制出的文本**（应用了「复制内容模板」后的结果）作为 output 继续传给下一张卡片；可以直接从它右侧输出口连到「显示通知」，通知内容模板留空或写 `{input}` 就能显示刚才复制的内容，连线键值参数同样会继续透传。右侧检查器新增「透传 output」开关（默认开启）：关闭后复制完成即停止这条分支，不再执行后面的卡片。如果复制卡片本来就是末端没有连线，透传不会有额外开销。
@@ -270,6 +277,8 @@
     ]
     ```
 - 结果列表默认最多显示 7 条（文件子条目展开时随内容向下延伸），超过后列表区域可上下滚动选择；列表使用 8pt 统一内边距，高亮条不会被面板边缘或 footer 裁切。
+- **连续输入** 普通网页建议、计算结果和关键词提示直接显示。文件搜索等待 180 毫秒，关键词或默认回退触发的面板工作流等待 220 毫秒。独立输入框沿用触发卡片设置的延迟。输入改变、切换模式或关闭面板后，上一条查询的结果和错误都不会覆盖新内容。
+- **本地文件搜索** 每个 Spotlight 搜索目录最多等待 10 秒。候选达到上限或查询取消时会终止对应的搜索进程。
 - **右侧富文本预览窗**：词典词条按 `⇧` 打开右侧 WebKit 预览（保留原词典 HTML 结构、图片与排版），统一注入深色半透明底 + 白字样式，与面板 HUD 风格一致；打开时左侧列表自动缩窄到 500pt、预览区 520pt，面板按预览内容向下扩展（上限 780pt，超出在预览窗内滚动）；左栏缩窄后标题 / 副标题仍按两行 + 省略号截断。
 
 一条流是否打开面板由卡片图决定：
@@ -282,10 +291,10 @@
 
 工作台底部是 Terminal 调试日志盘（可点右侧箭头收起/展开），记录：
 
-- workflow 运行开始/完成、触发卡片、输入/结果数量（INFO）
+- 工作流开始和完成、触发卡片、面板结果数量（INFO）
 - 失败原因、权限问题、配置/快捷键提示（ERROR / WARN）
-- 打开 **开启 Debug** 后额外记录每张卡片的输入输出、连线传入来源 / 键值参数、Shell 执行与包路径（DEBUG）
-- 日志同步输出到 stderr，最多保留 600 条，可点「清空」
+- 开启 **Debug** 后还会显示执行卡片、输入来源、参数个数、输入和透传输出摘要、延迟与工作目录（DEBUG）。摘要可能含有选中文本或剪贴板内容。
+- 应用只在内存中保留最近 600 条日志，可点「清空」。日志同时输出到标准错误流（stderr）。Nicias 本身不创建日志文件。如果自行将 stderr 重定向到文件，请另行配置文件轮替。
 
 ## Workflow 资源包（`.nicias`）
 
@@ -302,13 +311,18 @@
 
 - 在右侧 Workflow 设置里：`选择图标图片…` 设置/移除 `icon.png`；`添加资源…` 会自动把脚本放进 `scripts/`、可执行文件放进 `bin/`、其他文件放进 `resources/`；`显示包` 在 Finder 里打开资源包
 - Shell 卡片填了包内路径时（例如 `scripts/foo.sh` 或 `bin/tool`）：可执行文件直接运行；`.sh/.zsh` 用 `/bin/zsh`，`.py` 用 `/usr/bin/python3`，`.rb` 用 `/usr/bin/ruby`；卡片里还能直接编辑包内脚本文本并写回文件
-- `导出…` 会生成一个**单文件 `.nicias` 包**（本质是 zip 归档，内含 workflow.json、icon、scripts、resources、bin），；并按每个环境变量的「导出值」开关清理导出副本的 `workflow.json`；`导入…` 可以选择单文件 `.nicias` 包，也兼容之前导出的 `.nicias` 文件夹，导入会分配新 ID 并完整复制资源；`复制` workflow 会复制资源包和环境变量
+- 源码包在 `scripts/rust-build.json` 中声明输入和输出，例如 `{"Trans_Trim.rs":["trim_txt"]}`。导入时由用户确认来源，用本机 rustc 在后台编译，全部目标通过后安装该包。工作台支持取消。源码包导出不含生成的 bin 目录。普通包维持原有行为。
+- 只有在确认删除后才立即删除本机已安装的包及其配置。删除工作流不会移除外部的 .nicias 归档。
+- 批量替换工作流的命令行入口 `--import-nicias` 只在明确提供 `--trust-rust` 时编译已核实的源码。这个入口会替换工作流库并备份旧库，日常追加导入请用工作台。
+- 「导出…」生成单文件 ZIP 归档，扩展名为 `.nicias`。未勾选「导出值」的变量只在导出副本中清空。
+- 「导入…」为单文件归档分配新 ID，在工作流目录内解压一次，验证后将整个目录移到最终位置。已安装的目录是执行脚本的工作目录，临时输入目录只存放传给脚本的文本或图片。导入旧版文件夹和主动复制工作流时才创建独立的资源副本。
 - 当前正在使用的 workflow 仍以内部资源包文件夹（`Workflows/<UUID>.nicias/`）存放；只有「导出…」给你拿到外面的 `.nicias` 是单文件包
-- **专属文件图标**：导出的 `.nicias` 使用单独的「横向羊皮纸卷轴 + 工作流节点图」扁平矢量文档图标（`NiciasWorkflow.icns`，与应用图标区分），通过 `CFBundleTypeIconFile` / `UTTypeIconFile` 注册到 `local.nicias.workflow` UTI
-- **双击打开归档**：`.nicias` 已注册为默认由 Nicias 打开；在 Finder 双击或选中多个文件右键「打开方式 → Nicias」时，会自动导入这些包（分配新 ID、复制资源）、保存到当前 workflow 列表，并打开工作台直接选中最后导入的 workflow。应用刚启动时收到的打开事件会先排队，初始化完成后再处理
+- **专属文件图标**使用暖白底、墨灰卷轴和浅色羽毛笔，小尺寸下简化羽毛切口。应用通过 `CFBundleTypeIconFile` 和 `UTTypeIconFile` 为 `local.nicias.workflow` 注册 `NiciasWorkflow.icns`。
+- **拖放导入**：从访达拖一个或多个本地 .nicias 到工作台。按拖入顺序排队，同一批次忽略重复路径及无关格式。每批源码包只确认一次，原文件留在原处。
+- **双击打开归档**：`.nicias` 已注册为默认由 Nicias 打开；在 Finder 双击或选中多个文件右键「打开方式 → Nicias」时，会自动导入这些包（分配新 ID、解压安装）、保存到当前 workflow 列表，并打开工作台直接选中最后导入的 workflow。应用刚启动时收到的打开事件会先排队，初始化完成后再处理
 - **右键用系统归档实用工具解压**：`.nicias` 的 UTI 现在声明遵循 `public.zip-archive`（MIME `application/zip`），因此在 Finder 右键「打开方式」里也会出现 macOS 自带的 **归档实用工具（Archive Utility）**；默认打开方式仍是 Nicias
-- **导出时写入文件图标**：`exportWorkflow` 会用 `NSWorkspace.setIcon` 把 `NiciasWorkflow.icns` 直接写到导出的 `.nicias` 上（`com.apple.FinderInfo` + 资源分支），即使同路径覆盖导出或 Finder 缓存未刷新也会立刻显示专属图标；已导出的旧文件也批量补写了图标
-- 如果 Finder 仍缓存旧图标，重新打开一次文件夹窗口，或执行 `killall Finder` / `lsregister -f Nicias.app` 即可刷新
+- **导出时写入文件图标**。导出时，`NSWorkspace.setIcon` 会把图标写入归档文件的 Finder 元数据。旧归档如果保留着先前的自定义图标，重新导出即可使用新版图标。
+- 如果 Finder 仍显示缓存的旧图标，启动新版 Nicias 后重新打开文件夹窗口。
 - **解压 `.nicias`**：菜单栏 →「解压 .nicias 归档…」，或工作台左侧「解压…」按钮；选择单文件 `.nicias` 后会解压到源文件旁的同名文件夹（自动展平内部 `<UUID>.nicias/` 包装层，直接得到 `workflow.json + icon.png + scripts/ + resources/ + bin/`），同名目录已存在时自动使用 `-2 / -3` 后缀并在 Finder 中显示
 
 命令行替换导入（把旧 workflow 目录整体备份为 `Workflows-backup-时间戳`，再只加载传入的 `.nicias`）：
@@ -322,10 +336,23 @@
 
 ## 应用内置功能与配置
 
-- **配置存储**：只保存主面板快捷键与「复制后自动粘贴」等少量偏好，使用 `UserDefaults`，不再使用钥匙串，也不保存任何 API 密钥。
-- **设置窗口**：只有「通用」（开机自启动、自动粘贴）、「主面板快捷键」、「权限」三块。
-- **工作流**：没有任何内置默认 workflow；翻译、OCR、查词、trim 等能力都由你导入或新建的 `.nicias` 包提供（包内脚本通过 workflow 固定环境变量读取密钥）。
-- **保留前缀**：`settings` / `设置`、`wb` / `workbench` / `工作台`、`find`；其余输入按已启用 workflow 的关键字 / 默认回退 → 计算器 → 默认三选（Bing / Google / 本地文件）的顺序解析。
+在面板输入 `设置` 或 `settings`，也可从菜单栏进入设置。原有主面板快捷键和自动粘贴偏好会保留。
+
+- **通用** 可更改主面板和音乐库的全局快捷键，或用 Delete 清除。关闭音乐库会移除它的菜单入口并释放热键，保留原组合键供再次开启时使用。工作流里的 Apple Music 动作不受影响。
+- **计算器与本地文件搜索** 可分别关闭。仅隐藏本地文件结果行时，`find 报告` 仍能搜索。关闭文件搜索功能后，`find` 可由同名工作流接管。
+- **默认结果** 初始顺序为 Bing、Google、本地文件。可逐行开关、上移、下移，网页行可更名、更换预设、添加或移除。要让第一行使用百度，选第一行「预设 → 百度」，点击「保存」。恢复默认列表后也要保存才能生效。
+- **自定义网页** 选择「添加搜索 → 自定义搜索」，输入名称及 HTTP 或 HTTPS 网址，如 `https://www.baidu.com/s?wd={query}`。占位符必须在域名之后。Nicias 只对输入文字编码，按回车才会打开网页。模板存放在本机偏好设置里，请勿填入密钥。
+- **匹配顺序** 设置与工作台命令、启用的 `find` 前缀、工作流关键词、启用的计算器、工作流默认回退、默认结果。关闭全部结果行后仍可输入 `wb` 或 `设置`。
+- **权限** 显示当前版本、应用路径和本进程的实际授权状态。回到设置窗口会重新检查。截图快捷键的注册情况可在「通用 → 全局快捷键 → 截图工作流快捷键」展开查看，同一组合键只显示一行，未注册的快捷键可以重试。开机启动开关即时生效，其他设置点击「保存」或按 `⌘S` 后生效。
+
+### 快捷键、权限与退出
+
+- 工作台保存后只更新发生变化的快捷键。同一物理按键和修饰键即使显示名称不同也算冲突。修改主面板或音乐库快捷键时，应用先尝试注册所有新键，注册或保存失败会保留两处原键。
+- 双击修饰键需要连续按下并松开同一个物理键。第一次松开到第二次按下的间隔须大于 10 毫秒且不超过 450 毫秒，第二次松开时触发。中途按下其他键会取消这次手势。
+- 仅在有启用的双击触发器时，应用才会约每 2 秒检查一次辅助功能授权和监听状态。停用最后一个触发器会停止监听并移除计时器。回到应用时会刷新可见设置窗口内的权限状态。
+- 快捷键、菜单和权限设置共享同一套授权流程。每次启动后首次需要录屏或辅助功能时，只发起系统请求，不叠加确认框或跳转。若系统没有弹窗，在「设置 → 权限」点对应行的「重新申请」。首次录屏走 ScreenCaptureKit，重试走 Core Graphics。「前往设置」仅打开权限页面。再次触发仍缺少权限的快捷键时，Nicias 只提供一个确认框。授权后请重新触发操作。
+- 首次控制「音乐」时系统可能显示自动化授权提示。首次拒绝后不追加弹窗。也可在「自动化 · 音乐」中显式发起授权，必要时打开「音乐」，无需先播放歌曲。
+- 退出前先保存工作台。若保存失败，选择「返回工作台」可继续编辑，快捷键和任务仍然有效。确认退出后应用会注销快捷键、移除监听、取消任务，并最多等待 3 秒清理后台任务。
 
 ## 自测与调试
 
@@ -335,41 +362,58 @@
 
 # 离线自测：命令解析 / 计算器 / 文件搜索、节点图引擎（Shell/包内脚本/连线来源与参数/
 # 每 workflow 环境变量隔离/截图与 Apple Music 动作/JSON 富结果/行布局）、音乐库搜索与播放队列、
-# 资源包读写/导入导出/解压/文件图标、工作台模型与跨 flow 复制、开机自启动 plist 等
-../Nicias.app/Contents/MacOS/Nicias --self-test
+# 资源包读写/导入导出/解压/文件图标、工作台模型与跨 flow 复制、开机自启动 plist、
+# 模拟快捷键注册与权限变化、双击判定、退出清理等
+../release/Nicias.app/Contents/MacOS/Nicias --self-test
 
 # 打开工作台 / 面板 / 设置 / 音乐库
-../Nicias.app/Contents/MacOS/Nicias --show-workbench
-../Nicias.app/Contents/MacOS/Nicias --show-palette '1+2*3'
-../Nicias.app/Contents/MacOS/Nicias --show-settings
-../Nicias.app/Contents/MacOS/Nicias --show-music
-../Nicias.app/Contents/MacOS/Nicias --show-music delain
+../release/Nicias.app/Contents/MacOS/Nicias --show-workbench
+../release/Nicias.app/Contents/MacOS/Nicias --show-palette '1+2*3'
+../release/Nicias.app/Contents/MacOS/Nicias --show-settings
+../release/Nicias.app/Contents/MacOS/Nicias --show-music
+../release/Nicias.app/Contents/MacOS/Nicias --show-music delain
 
 # 内存配置 + 临时 workflow 目录（开发测试，不碰真实配置和数据）
 NICIAS_MEMORY_CONFIG=1 NICIAS_NO_PERMISSION_PROMPT=1 NICIAS_WORKFLOWS_DIR=/tmp/nicias-wf \
-  ../Nicias.app/Contents/MacOS/Nicias --show-workbench
+  ../release/Nicias.app/Contents/MacOS/Nicias --show-workbench
 ```
 
 ## 源码结构
 
 - `Sources/Workflow.swift`：节点图模型（Workflow / WorkflowNode / WorkflowEdge / NodeKind）、连线与可达性逻辑
-- `Sources/WorkflowStore.swift`：`.nicias` 资源包存储/导入导出/解压/图标/资源、节点图执行引擎、模板与脚本执行
+- `Sources/WorkflowStore.swift` 负责工作流目录、增量保存与回滚。`WorkflowArchive.swift` 处理导入导出，`WorkflowResources.swift` 管理包内路径、图标和资源。
+- `Sources/WorkflowEngine.swift` 按连线顺序遍历节点图，控制延迟、取消和结果汇总。`WorkflowInputs.swift` 负责触发输入和各条路径上的输入快照。
+- `Sources/WorkflowNodeExecutor.swift` 执行单张卡片。`WorkflowTemplate.swift` 负责占位符和 URL 编码。
+- `Sources/WorkflowScriptRunner.swift` 准备命令、环境变量和临时输入文件。`WorkflowProcess.swift` 管理进程启动、输出、超时和取消。
+- `Sources/WorkflowResultParser.swift` 在主线程之外将纯文本或 JSON 转为面板条目。`WorkflowSelfTest.swift` 覆盖分支、解析、脚本和长链测试。
 - `Sources/WorkflowImportCLI.swift`：`--import-nicias` 命令行导入
 - `Sources/DebugSupport.swift`：Terminal 调试日志 `NiciasLog`
-- `Sources/WorkbenchController.swift`：节点图画布、卡片拖拽与端口连线、新建卡片、右侧检查器、资源面板、Terminal 日志盘、环境变量编辑、自动保存
+- `Sources/WorkbenchController.swift` 管理窗口和快捷键。`WorkbenchView.swift` 组合侧栏、工具栏和编辑区，`WorkbenchTerminal.swift` 显示日志。
+- `Sources/WorkbenchModel.swift` 管理选择和编辑状态。`WorkbenchAutosave.swift` 合并待保存的修改，`WorkbenchPackages.swift` 处理资源包操作。
+- `Sources/WorkbenchCanvas.swift` 绘制画布，`WorkbenchCanvasGeometry.swift` 计算连线和拖动边界，`WorkbenchNodeCard.swift` 处理卡片手势。
+- `Sources/WorkbenchGraphEditing.swift` 修改卡片和连线，`WorkbenchClipboard.swift` 处理多选、剪切和跨工作流复制。
+- `Sources/WorkbenchBindings.swift` 按 ID 绑定编辑目标。`WorkbenchInspector.swift` 和 `WorkbenchNodeInspector.swift` 管理右侧检查器，`WorkbenchEditors.swift` 负责脚本和环境变量编辑。
+- `Sources/WorkbenchSelfTest.swift` 验证切换编辑目标、自动保存、回滚和画布定位。
 - `Sources/Calculator.swift`：内置计算器（词法分析、递归下降解析、数学函数与结果格式化）
 - `Sources/Models.swift`：配置、快捷键、结果条目、命令
 - `Sources/Security.swift`：极简 `UserDefaults` 配置存储
 - `Sources/LaunchAtLogin.swift`：开机自启动（`~/Library/LaunchAgents` 登录项）
 - `Sources/HTMLTemplate.swift`：右栏预览的基础 HTML 模板
 - `Sources/ImageTools.swift`：剪贴板图片读取与截图临时文件
-- `Sources/QueryEngine.swift`：面板命令解析、默认三选（Bing/Google/本地文件）、节点图触发匹配、计算器
+- `Sources/QueryEngine.swift`：面板命令解析、可配置的默认搜索结果、节点图触发匹配、计算器
 - `Sources/FileSearch.swift`：Spotlight `mdfind` 本地文件搜索与结果排序
-- `Sources/SystemIntegration.swift`：动态热键注册、双击 Option、选中文本读取、自动粘贴、朗读、发音、HUD
-- `Sources/PaletteController.swift`：主面板、音乐库模式、右侧预览与节点图执行展示
+- `Sources/SystemIntegration.swift` 处理选中文本读取、自动粘贴、朗读、发音和 HUD。
+- `Sources/PaletteController.swift` 管理窗口和面板的显示、切换、清理。`PaletteSearch.swift` 处理输入和工作流执行，`PaletteRequest.swift` 取消旧请求并拦截迟到的结果或错误。
+- `Sources/PaletteResults.swift` 管理结果列表与面板尺寸，`PaletteRowLayout.swift` 测量文字并缓存当前结果的布局，`PaletteResultCell.swift` 绘制主行和子项。
+- `Sources/PaletteActions.swift` 处理键盘、点击和文件展开。`PalettePreview.swift` 按需创建和释放网页预览，`PaletteMusic.swift` 在后台筛选专辑与歌曲。
+- `Sources/PaletteSelfTest.swift` 验证请求替换、触发器匹配、布局缓存、音乐库扫描取消和文件候选数量限制。
 - `Sources/MusicLibrary.swift`：本地音乐库内存索引、搜索、封面缓存、Apple Music 预览视图与 AppleScript 动作控制
-- `Sources/SettingsController.swift`：设置窗口（开机自启动、自动粘贴、主面板快捷键、权限）
-- `Sources/AppDelegate.swift`：菜单栏、权限、触发分发、工作流热键、`.nicias` 打开 / 解压
+- `Sources/SettingsController.swift` 管理设置窗口。 `BuiltInSettings.swift` 定义内置功能与网址模板，`DefaultResultsSettings.swift` 编辑默认结果，`BuiltInSettingsSelfTest.swift` 检查偏好迁移与搜索行为。
+- `Sources/AppDelegate.swift` 管理启动、打开归档、切回应用和退出。`AppTasks.swift` 负责跟踪任务和等待清理。
+- `Sources/AppMenus.swift` 管理菜单与归档解压，`AppWindows.swift` 管理设置和工作台，`AppTriggers.swift` 分发命令与工作流。
+- `Sources/AppHotKeys.swift` 规划快捷键并增量注册。`DoubleTapMonitor.swift` 识别双击，`AppPermissions.swift` 管理权限与监听状态，`AppAlerts.swift` 显示提示。
+- `Sources/AppSelfTest.swift` 使用模拟快捷键和权限状态测试注册回退、手势识别、权限预检与任务清理。
 - `Sources/SelfTest.swift`：离线自测
-- `Tools/make_icon.swift`：应用图标绘制脚本（扁平矢量卷轴 + 羽毛笔）
-- `Tools/make_workflow_icon.swift`：`.nicias` 归档文件图标绘制脚本（扁平矢量卷轴 + 工作流节点图）
+- `Tools/IconBuilder.swift` 使用 Image I/O 生成并校验应用和工作流的多尺寸 ICNS 图标。
+- `Tools/Monogram.swift` 定义字标的矢量路径和配色。`Tools/make_icon.swift` 和 `Tools/make_workflow_icon.swift` 分别绘制应用字标底板和归档卷轴。
+- `Tools/MenuIcon.swift` 单独绘制 18 和 36 像素的菜单栏模板图标。

@@ -21,52 +21,34 @@ enum FileSearchService {
     // permission. Without touching a protected folder macOS never prompts, and
     // mdfind silently hides results in Documents/Desktop/Downloads. Probe once on
     // the first file search to trigger the system permission prompt.
-    private static let accessProbeLock = NSLock()
-    private static var accessProbeTask: Task<Bool, Never>?
-    private static var protectedAccessDenied = false
+    @MainActor private static var accessProbeTask: Task<Bool, Never>?
+    @MainActor private static var protectedAccessDenied = false
 
+    @MainActor
     static func ensureProtectedScopeAccess() async -> Bool {
-        let task: Task<Bool, Never> = {
-            accessProbeLock.lock()
-            defer { accessProbeLock.unlock() }
-            if let existing = accessProbeTask { return existing }
-            let created = Task.detached(priority: .userInitiated) { () -> Bool in
-                let fm = FileManager.default
-                var denied = false
-                for name in ["Documents", "Desktop", "Downloads"] {
-                    let path = fm.homeDirectoryForCurrentUser
-                        .appendingPathComponent(name, isDirectory: true).path
-                    errno = 0
-                    if let handle = opendir(path) {
-                        closedir(handle)
-                    } else if errno != ENOENT {
-                        denied = true
-                    }
+        let task = accessProbeTask ?? Task.detached(priority: .userInitiated) {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            var denied = false
+            for name in ["Documents", "Desktop", "Downloads"] {
+                let path = home.appendingPathComponent(name, isDirectory: true).path
+                if let handle = opendir(path) {
+                    closedir(handle)
+                } else if errno != ENOENT {
+                    denied = true
                 }
-                recordProtectedScope(denied: denied)
-                return !denied
             }
-            accessProbeTask = created
-            return created
-        }()
-        return await task.value
+            return !denied
+        }
+        accessProbeTask = task
+        let granted = await task.value
+        protectedAccessDenied = !granted
+        return granted
     }
 
-    private static func recordProtectedScope(denied: Bool) {
-        accessProbeLock.lock()
-        protectedAccessDenied = denied
-        accessProbeLock.unlock()
-    }
-
-    static func hasProtectedScopeDenied() -> Bool {
-        accessProbeLock.lock()
-        defer { accessProbeLock.unlock() }
-        return protectedAccessDenied
-    }
-
+    @MainActor
     static func emptyResultMessage(for rawQuery: String) -> String {
         let shown = snippet(rawQuery, limit: 32)
-        if hasProtectedScopeDenied() {
+        if protectedAccessDenied {
             return "没有找到匹配「\(shown)」的文件 · 如文件在“文稿 / 桌面 / 下载”，请到 系统设置 → 隐私与安全性 → 文件与文件夹 允许 Nicias 访问"
         }
         return "没有找到匹配「\(shown)」的本地文件"
@@ -103,33 +85,30 @@ enum FileSearchService {
         return scopes
     }
 
+    @concurrent
     static func search(_ rawQuery: String, limit: Int = maxResults) async -> [FileSearchHit] {
         let tokens = tokenize(rawQuery)
-        guard !tokens.isEmpty, let expression = spotlightExpression(for: rawQuery) else { return [] }
+        guard !Task.isCancelled, !tokens.isEmpty, let expression = spotlightExpression(for: rawQuery) else { return [] }
         _ = await ensureProtectedScopeAccess()
         var paths = Set<String>()
         let scopes = searchScopes()
         for (index, scope) in scopes.enumerated() {
+            guard !Task.isCancelled else { return [] }
             let maxLines = index == 0 ? maxHomeCandidates : maxAppCandidates
             let lines = await runMdfind(scope: scope.path, expression: expression, maxLines: maxLines)
             for line in lines { paths.insert(line) }
         }
-        guard !paths.isEmpty else { return [] }
-        let allPaths = Array(paths)
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let hits = buildHits(paths: allPaths, tokens: tokens, limit: limit)
-                continuation.resume(returning: hits)
-            }
-        }
+        guard !Task.isCancelled, !paths.isEmpty else { return [] }
+        return buildHits(paths: Array(paths), tokens: tokens, limit: limit)
     }
 
+    @MainActor
     static func searchItems(_ rawQuery: String) async -> [ResultItem] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return [ResultItem(
                 title: "find — 搜索本地文件",
-                subtitle: "输入文件名关键词，例如：find report；也可以直接输入关键词后选第三项展开文件",
+                subtitle: "输入文件名关键词，例如 find report",
                 icon: "folder",
                 tint: .systemOrange,
                 defaultAction: .none,
@@ -140,7 +119,7 @@ enum FileSearchService {
         if hits.isEmpty {
             return [ResultItem(
                 title: "没有找到「\(snippet(trimmed, limit: 40))」",
-                subtitle: hasProtectedScopeDenied()
+                subtitle: protectedAccessDenied
                     ? "Spotlight 未返回结果；请到 系统设置 → 隐私与安全性 → 文件与文件夹 中允许 Nicias 访问“文稿 / 桌面 / 下载”（或开启完全磁盘访问），然后重试"
                     : "Spotlight 没有返回匹配文件；试试更短的关键词，或确认 Spotlight 索引正常",
                 icon: "questionmark.circle",
@@ -169,41 +148,14 @@ enum FileSearchService {
     // MARK: mdfind runner
 
     private static func runMdfind(scope: String, expression: String, maxLines: Int) async -> [String] {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-                process.arguments = ["-onlyin", scope, expression]
-                let pipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(returning: [])
-                    return
-                }
-                let handle = pipe.fileHandleForReading
-                var data = Data()
-                var lines: [String] = []
-                while lines.count < maxLines {
-                    let chunk = handle.availableData
-                    if chunk.isEmpty { break }
-                    data.append(chunk)
-                    while let newline = data.firstIndex(of: 0x0A) {
-                        let lineData = data.subdata(in: data.startIndex..<newline)
-                        data.removeSubrange(data.startIndex...newline)
-                        guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
-                        lines.append(line)
-                        if lines.count >= maxLines { break }
-                    }
-                }
-                if process.isRunning { process.terminate() }
-                process.waitUntilExit()
-                continuation.resume(returning: lines)
-            }
-        }
+        guard let text = try? await WorkflowProcess.run(
+            executable: URL(fileURLWithPath: "/usr/bin/mdfind"),
+            arguments: ["-onlyin", scope, expression],
+            environment: ProcessInfo.processInfo.environment,
+            currentDirectory: URL(fileURLWithPath: "/"),
+            timeout: 10, maxOutputLines: maxLines
+        ) else { return [] }
+        return text.split(separator: "\n").map(String.init)
     }
 
     // MARK: Candidate ranking
@@ -213,6 +165,7 @@ enum FileSearchService {
         var seen = Set<String>()
         var hits: [FileSearchHit] = []
         for rawPath in paths {
+            guard !Task.isCancelled else { return [] }
             let path = (rawPath as NSString).standardizingPath
             guard seen.insert(path).inserted, fm.fileExists(atPath: path) else { continue }
             let url = URL(fileURLWithPath: path)

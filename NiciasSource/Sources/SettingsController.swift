@@ -13,13 +13,30 @@ struct PermissionSnapshot: Equatable {
 
 // MARK: - Model
 
+@MainActor
 final class SettingsModel: ObservableObject {
-    @Published var config: AppConfig
+    enum Tab: String, CaseIterable {
+        case general = "通用"
+        case results = "默认结果"
+        case permissions = "权限"
+    }
+
+    @Published var tab = Tab.general
+    @Published var confirmsReset = false
+    @Published var config: AppConfig {
+        didSet {
+            if config != oldValue { status = "更改尚未保存" }
+        }
+    }
     @Published var status: String = ""
+    @Published var screenshotKeys: [ScreenshotShortcut] = []
+    var checkShortcuts: ((Bool) -> [ScreenshotShortcut])?
     @Published var permissions: PermissionSnapshot
+    @Published private(set) var musicAllowed: Bool?
+    private var musicCheck: Task<Void, Never>?
     @Published var launchAtLogin: Bool = false
 
-    var onSave: ((AppConfig) -> [String])?
+    var onSave: ((AppConfig) throws -> [String])?
 
     init(config: AppConfig) {
         self.config = config
@@ -40,34 +57,45 @@ final class SettingsModel: ObservableObject {
     }
 
     func save() {
-        let errors = onSave?(config) ?? []
-        if errors.isEmpty {
-            status = "已保存 ✓"
-        } else {
-            status = "已保存，但：" + errors.joined(separator: "；")
+        do {
+            try config.builtIns.validate()
+        } catch {
+            tab = .results
+            status = error.localizedDescription
+            return
+        }
+        do {
+            let errors = try onSave?(config) ?? []
+            status = errors.isEmpty ? "已保存 ✓" : "已保存，但：" + errors.joined(separator: "；")
+        } catch {
+            status = "设置未保存，原配置保持不变：" + error.localizedDescription
         }
     }
 
     func resetHotkeys() {
         config.mainHotkey = .mainPalette
-        status = "已恢复主面板默认快捷键，点击保存生效"
+        config.builtIns.musicHotkey = .musicLibrary
+        status = "已恢复默认快捷键，点击保存生效"
     }
 
-    func refreshPermissions() {
+    func refreshPermissions(retry: Bool = false) {
+        screenshotKeys = checkShortcuts?(retry) ?? []
         permissions = PermissionSnapshot(screenRecording: Permissions.screenRecording,
                                          accessibility: Permissions.accessibility)
+        musicCheck?.cancel()
+        guard tab == .permissions, PermissionGuide.shared.busy == nil else { return }
+        musicCheck = Task { [weak self] in
+            let result = await Permissions.musicPermission(ask: false)
+            guard !Task.isCancelled else { return }
+            self?.musicAllowed = result.map { $0 == noErr }
+        }
     }
 
-    func requestScreenRecording() {
-        _ = Permissions.requestScreenRecording()
-        Permissions.openScreenRecordingSettings()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.refreshPermissions() }
-    }
-
-    func requestAccessibility() {
-        Permissions.requestAccessibility(prompt: true)
-        Permissions.openAccessibilitySettings()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.refreshPermissions() }
+    func copyAppPath() {
+        let board = NSPasteboard.general
+        board.clearContents()
+        status = board.setString(Bundle.main.bundleURL.path, forType: .string)
+            ? "已复制当前应用的完整路径" : "复制失败，请选择上面的路径手动复制"
     }
 }
 
@@ -205,6 +233,7 @@ struct HotKeyRecorder: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: HotKeyRecorderButton, context: Context) {
+        nsView.isEnabled = context.environment.isEnabled
         if !nsView.isRecording { nsView.combo = combo }
         nsView.onChange = { newValue in
             DispatchQueue.main.async {
@@ -216,26 +245,33 @@ struct HotKeyRecorder: NSViewRepresentable {
 
 // MARK: - Small reusable views
 
-struct PermissionRow: View {
+private struct PermissionRow: View {
+    @ObservedObject var guide: PermissionGuide
+    let kind: PermissionKind
     let title: String
     let detail: String
     let granted: Bool
-    let actionTitle: String
-    let action: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundColor(granted ? .green : .orange)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "lock.circle")
+                .foregroundColor(granted ? .green : .secondary)
                 .font(.system(size: 17))
-                .padding(.top, 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).fontWeight(.medium)
                 Text(detail).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button(granted ? "已授权" : actionTitle, action: action)
-                .disabled(granted)
+            if granted {
+                Text("已授权").foregroundStyle(.secondary)
+            } else {
+                Button(guide.actionTitle(for: kind)) { guide.requestAccess(kind) }
+                    .disabled(guide.busy != nil)
+            }
+            if granted || guide.canNavigate(kind) {
+                Button("前往设置") { Permissions.openSettings(kind) }
+                    .disabled(guide.busy != nil)
+            }
         }
     }
 }
@@ -244,81 +280,157 @@ struct PermissionRow: View {
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    @ObservedObject private var guide = PermissionGuide.shared
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section("通用") {
-                    Toggle("开机自启动（登录 macOS 时自动启动 Nicias）", isOn: Binding(
-                        get: { model.launchAtLogin },
-                        set: { model.setLaunchAtLogin($0) }
-                    ))
-                    Text("通过 ~/Library/LaunchAgents 中的登录项实现，开关立即生效，无需点击保存；如果之后移动了 Nicias.app，重新打开 Nicias 会自动更新登录项路径。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Toggle("复制结果后自动粘贴到前台应用（需要辅助功能权限）", isOn: $model.config.autoPaste)
-                    Text("workflow 的关键字、全局热键、双击修饰键（Option / Command / Control / Shift）、环境变量和空面板快捷动作都在「工作台」里编辑（菜单栏 → 工作台…，或按 \(model.config.mainHotkey?.display ?? "⌥Space") 后输入 wb）。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Section {
-                    HStack {
-                        Text("唤出主面板")
-                        Spacer()
-                        HotKeyRecorder(combo: $model.config.mainHotkey).frame(width: 190, height: 26)
-                    }
-                    Text("这是应用级主面板热键。其他全局快捷键（含 ⌃⌘↩ 音乐库内建快捷键之外的 workflow 热键）和双击 Option / Command / Control / Shift 请到「工作台」编辑对应 workflow 的触发卡片。点击右侧按钮后按下新快捷键，Delete 清除，Esc 取消；修改后点击“保存”生效。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } header: {
-                    Text("主面板快捷键")
-                }
-
-                Section("权限") {
-                    PermissionRow(title: "屏幕录制",
-                                  detail: "使用工作流里的「截图」动作卡片时需要此权限；首次截图时系统会提示，授权后若仍无效，请退出并重新打开 Nicias。",
-                                  granted: model.permissions.screenRecording,
-                                  actionTitle: "请求授权", action: { model.requestScreenRecording() })
-                    PermissionRow(title: "辅助功能",
-                                  detail: "双击修饰键、读取选中文本、自动粘贴需要此权限。⌥Space 等全局快捷键和面板本身不需要。",
-                                  granted: model.permissions.accessibility,
-                                  actionTitle: "请求授权", action: { model.requestAccessibility() })
-                    HStack {
-                        Button("重新检查权限") { model.refreshPermissions() }
-                        Button("打开屏幕录制设置") { Permissions.openScreenRecordingSettings() }
-                        Button("打开辅助功能设置") { Permissions.openAccessibilitySettings() }
-                    }
-                }
+            Picker("设置分类", selection: $model.tab) {
+                ForEach(SettingsModel.Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .formStyle(.grouped)
-
+            .pickerStyle(.segmented).labelsHidden().frame(width: 360)
+            .padding(.vertical, 14)
             Divider()
-            HStack(spacing: 10) {
-                Button("恢复默认快捷键") { model.resetHotkeys() }
+            switch model.tab {
+            case .general:
+                general
+            case .results:
+                DefaultResultsSettings(settings: $model.config.builtIns, confirmsReset: $model.confirmsReset)
+            case .permissions:
+                permissions
+            }
+            Divider()
+            HStack(spacing: 12) {
+                if model.tab == .general {
+                    Button("恢复默认快捷键") { model.resetHotkeys() }
+                }
                 Spacer()
                 Text(model.status)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(model.status)
                 Button("保存") { model.save() }
-                    .keyboardShortcut("s", modifiers: .command)
+                .keyboardShortcut("s", modifiers: .command)
+                .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
-        .frame(minWidth: 720, minHeight: 700)
+        .frame(minWidth: 680, minHeight: 520)
+    }
+
+    private var general: some View {
+        Form {
+            Section("通用") {
+                Toggle("登录时启动 Nicias", isOn: Binding(
+                    get: { model.launchAtLogin },
+                    set: { model.setLaunchAtLogin($0) }
+                ))
+                Text("登录选项立即生效，其余更改请点击保存。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("复制结果后自动粘贴到前台应用", isOn: $model.config.autoPaste)
+            }
+            Section("内置功能") {
+                Toggle("音乐库", isOn: $model.config.builtIns.musicEnabled)
+                Toggle("计算器", isOn: $model.config.builtIns.calculatorEnabled)
+                Toggle("本地文件搜索（find 与 Spotlight）", isOn: $model.config.builtIns.fileSearchEnabled)
+                Text("关闭音乐库会隐藏菜单入口并释放快捷键。工作流里的播放、切歌动作仍可使用。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("全局快捷键") {
+                HStack {
+                    Text("唤出主面板")
+                    Spacer()
+                    HotKeyRecorder(combo: $model.config.mainHotkey).frame(width: 190, height: 26)
+                }
+                HStack {
+                    Text("打开音乐库")
+                    Spacer()
+                    HotKeyRecorder(combo: $model.config.builtIns.musicHotkey).frame(width: 190, height: 26)
+                }
+                .disabled(!model.config.builtIns.musicEnabled)
+                Text("点击按钮后按新的组合键，Delete 清除，Esc 取消。工作流快捷键和双击触发器可在工作台编辑。")
+                    .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("截图工作流快捷键") {
+                    if model.screenshotKeys.isEmpty {
+                        Text("没有已启用且连接到截图动作的快捷键，请在工作台检查触发器和连线。")
+                    }
+                    ForEach(Array(model.screenshotKeys.enumerated()), id: \.offset) { _, item in
+                        HStack {
+                            Text(item.key).bold().frame(minWidth: 42, alignment: .leading)
+                            Text(item.workflow).lineLimit(1).help(item.workflow)
+                            if item.duplicates > 0 {
+                                Text("另有 \(item.duplicates) 个重复触发器").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(item.state.rawValue)
+                                .foregroundStyle(item.state == .registered ? Color.green : Color.orange)
+                        }
+                    }
+                    if model.screenshotKeys.contains(where: { $0.state == .unavailable }) {
+                        Button("重试注册未生效的快捷键") { model.refreshPermissions(retry: true) }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var permissions: some View {
+        Form {
+            Section("权限") {
+                PermissionRow(guide: guide, kind: .screenRecording, title: "屏幕录制",
+                              detail: "用于框选截图。授权后若未生效，请退出并重新打开 Nicias。",
+                              granted: model.permissions.screenRecording)
+                PermissionRow(guide: guide, kind: .accessibility, title: "辅助功能",
+                              detail: "用于双击修饰键、读取选中文字和自动粘贴。",
+                              granted: model.permissions.accessibility)
+                PermissionRow(guide: guide, kind: .musicAutomation, title: "自动化 · 音乐",
+                              detail: "申请时会打开「音乐」并请求控制权限，不会播放歌曲。",
+                              granted: model.musicAllowed == true)
+                HStack {
+                    Button("重新检查权限") { model.refreshPermissions() }
+                    if guide.busy != nil {
+                        ProgressView().controlSize(.small)
+                    } else if !guide.note.isEmpty &&
+                              !(guide.lastRequest == .screenRecording && model.permissions.screenRecording) &&
+                              !(guide.lastRequest == .accessibility && model.permissions.accessibility) &&
+                              !(guide.lastRequest == .musicAutomation && model.musicAllowed == true) {
+                        Text(guide.note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section("当前运行的 Nicias " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")) {
+                HStack {
+                    Text(Bundle.main.bundleURL.path).textSelection(.enabled).font(.caption)
+                    Spacer()
+                    Button("复制应用路径") { model.copyAppPath() }
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    }
+                }
+                if !model.permissions.screenRecording || !model.permissions.accessibility {
+                    Text("列表里找不到 Nicias？先点「重新申请」。若仍未列出，复制应用路径，在录屏或辅助功能设置中点 ＋，选择 App 时按 ⇧⌘G，粘贴路径并确认。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .task(id: guide.busy) {
+            if guide.busy == nil { model.refreshPermissions() }
+        }
+        .formStyle(.grouped)
     }
 }
 
 // MARK: - Window controller
 
-final class SettingsWindowController: NSWindowController {
-    var onSave: ((AppConfig) -> [String])?
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private var model: SettingsModel?
+    var checkShortcuts: ((Bool) -> [ScreenshotShortcut])?
+    var onSave: ((AppConfig) throws -> [String])?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 760),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 640),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "Nicias 设置"
@@ -326,6 +438,7 @@ final class SettingsWindowController: NSWindowController {
         window.center()
         window.setFrameAutosaveName("NiciasSettingsWindow")
         super.init(window: window)
+        window.delegate = self
     }
 
     required init?(coder: NSCoder) {
@@ -333,16 +446,31 @@ final class SettingsWindowController: NSWindowController {
     }
 
     func show(config: AppConfig) {
-        let model = SettingsModel(config: config)
-        model.onSave = { [weak self] newConfig in
-            self?.onSave?(newConfig) ?? []
+        if model == nil {
+            let model = SettingsModel(config: config)
+            self.model = model
+            model.checkShortcuts = checkShortcuts
+            model.onSave = { [weak self] newConfig in
+                try self?.onSave?(newConfig) ?? []
+            }
+            window?.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+            window?.setContentSize(NSSize(width: 760, height: 640))
+            window?.title = "Nicias 设置"
         }
-        let host = NSHostingController(rootView: SettingsView(model: model))
-        window?.contentViewController = host
-        window?.setContentSize(NSSize(width: 740, height: 760))
-        window?.title = "Nicias 设置"
+        model?.refreshPermissions()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func refreshPermissionsIfVisible() {
+        if window?.isVisible == true { model?.refreshPermissions() }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { model?.refreshPermissions() }
+
+    func windowWillClose(_ notification: Notification) {
+        model = nil
+        window?.contentViewController = nil
     }
 }

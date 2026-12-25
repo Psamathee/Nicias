@@ -4,3 +4,15 @@ Nicias.app/
 *.log
 *.swp
 *~
+/release/
+/.package.*/
+/.build/
+/build/
+/dist/
+/*.app
+/*.dmg
+*.xcuserstate
+.env*
+*.pem
+*.key
+__pycache__/

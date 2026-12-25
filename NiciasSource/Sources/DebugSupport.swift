@@ -19,6 +19,7 @@ struct LogEntry: Identifiable {
     let message: String
 }
 
+@MainActor
 final class NiciasLog: ObservableObject {
     static let shared = NiciasLog()
     @Published private(set) var entries: [LogEntry] = []
@@ -45,7 +46,7 @@ final class NiciasLog: ObservableObject {
     }
 
     func clear() {
-        if Thread.isMainThread { entries.removeAll() } else { DispatchQueue.main.async { self.entries.removeAll() } }
+        entries.removeAll()
     }
 
     func debug(_ message: String) {
@@ -60,15 +61,12 @@ final class NiciasLog: ObservableObject {
     private func append(_ level: LogLevel, _ message: String) {
         let now = Date()
         let entry = LogEntry(date: now, time: formatter.string(from: now), level: level, message: message)
-        let work = {
-            self.entries.append(entry)
-            if self.entries.count > self.maxEntries {
-                self.entries.removeFirst(self.entries.count - self.maxEntries)
-            }
+        entries.append(entry)
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
         }
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
         if level != .debug || debugEnabled {
-            fputs("[Nicias][\(level.rawValue)] \(message)\n", stderr)
+            FileHandle.standardError.write(Data("[Nicias][\(level.rawValue)] \(message)\n".utf8))
         }
     }
 }

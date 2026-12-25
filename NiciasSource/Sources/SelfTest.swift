@@ -1,9 +1,11 @@
 import AppKit
+import ImageIO
 
+@MainActor
 enum SelfTest {
     static var failures = 0
 
-    private static func check(_ condition: Bool, _ name: String, _ detail: String = "") {
+    static func check(_ condition: Bool, _ name: String, _ detail: String = "") {
         if condition {
             print("  ✓ \(name)")
         } else {
@@ -16,35 +18,58 @@ enum SelfTest {
         print("  · \(text)")
     }
 
-    private static func syncValue<T>(_ operation: @escaping () async throws -> T) -> Result<T, Error> {
-        let semaphore = DispatchSemaphore(value: 0)
-        var result: Result<T, Error>!
-        Task {
-            do { result = .success(try await operation()) } catch { result = .failure(error) }
-            semaphore.signal()
+    private static func outcome<T>(_ operation: @MainActor () async throws -> T) async -> Result<T, Error> {
+        do { return .success(try await operation()) }
+        catch { return .failure(error) }
+    }
+
+    static func makeTestIcon() -> Data? {
+        guard let context = CGContext(data: nil, width: 512, height: 256, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(red: 0.1, green: 0.2, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 512, height: 256))
+        guard let image = context.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    }
+
+    private static func checkBundledIcons() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let sizes = [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024]
+        for (file, expected) in [("AppIcon.icns", sizes), ("NiciasWorkflow.icns", sizes),
+                                 ("NiciasMenuTemplate.png", [18]), ("NiciasMenuTemplate@2x.png", [36])] {
+            guard let url = Bundle.main.url(forResource: file, withExtension: nil),
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                check(false, "读取图标 \(file)")
+                continue
+            }
+            let widths = (0..<CGImageSourceGetCount(source)).map { index -> Int in
+                guard let image = CGImageSourceCreateImageAtIndex(source, index, nil),
+                      image.width == image.height else { return 0 }
+                return image.width
+            }.sorted()
+            check(widths == expected, "\(file) 各尺寸均可解码", "\(widths)")
         }
-        semaphore.wait()
-        return result
+        check(NSImage(named: "NiciasMenuTemplate") != nil, "菜单栏图标可按资源名加载")
     }
 
-    private static func makeTextImage(_ text: String) -> Data? {
-        let size = NSSize(width: 760, height: 170)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        NSColor.white.setFill()
-        NSRect(origin: .zero, size: size).fill()
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 52, weight: .semibold),
-            .foregroundColor: NSColor.black
-        ]
-        (text as NSString).draw(at: NSPoint(x: 36, y: 52), withAttributes: attrs)
-        image.unlockFocus()
-        return ImageTool.pngData(from: image)
+    static func run(online: Bool) async {
+        await SystemSymbols.$image.withValue({ name in
+            guard ["book.fill", "viewfinder", "sparkles"].contains(name) else { return nil }
+            return NSImage(size: NSSize(width: 16, height: 16))
+        }) {
+            let inputs = TriggerInputProviders(clipboard: { "" }, selection: { nil }, isLive: false,
+                                               clipboardImage: { nil }, writeClipboard: { _ in })
+            await TriggerInputProviders.$live.withValue(inputs) {
+                await runSuite(online: online)
+            }
+        }
     }
 
-    static func run(online: Bool) {
+    private static func runSuite(online: Bool) async {
         failures = 0
         print("Nicias self-test")
+        checkBundledIcons()
         let emptyConfig = AppConfig()
         let bundleStub = FileManager.default.temporaryDirectory
 
@@ -66,8 +91,8 @@ enum SelfTest {
               "find 是保留前缀，优先于 workflow 关键字")
         let defaultItems = QueryEngine.defaultSearchItems(for: "hello world", config: emptyConfig)
         check(defaultItems.count == 3 &&
-              defaultItems[0].command == .openURL(QueryEngine.webSearchURL(base: "https://www.bing.com/search", query: "hello world")!) &&
-              defaultItems[1].command == .openURL(QueryEngine.webSearchURL(base: "https://www.google.com/search", query: "hello world")!) &&
+              defaultItems[0].command == .openURL(URL(string: "https://www.bing.com/search?q=hello%20world")!) &&
+              defaultItems[1].command == .openURL(URL(string: "https://www.google.com/search?q=hello%20world")!) &&
               defaultItems[2].command == .expandFileSearch("hello world"),
               "默认输入提供 Bing / Google / 本地文件三个待选框")
         check(HTMLTemplate.simple(title: "<a>", subtitle: "x", body: "&").contains("&lt;a&gt;") &&
@@ -113,7 +138,7 @@ enum SelfTest {
               Calculator.result(for: "sqrt(-1)") == nil &&
               Calculator.result(for: "unknown(2)") == nil,
               "计算器：四则 / 括号 / 幂 / 隐式乘法 / 函数 / 取模 / 阶乘 / 百分比 / 错误输入")
-        let calcOutcome = syncValue { try await QueryEngine.execute(QueryEngine.parse("sqrt(16)+2^3", config: emptyConfig), config: emptyConfig) }
+        let calcOutcome = await outcome { try await QueryEngine.execute(QueryEngine.parse("sqrt(16)+2^3", config: emptyConfig), config: emptyConfig) }
         let calcItems = (try? calcOutcome.get()) ?? []
         check(calcItems.count == 4 && calcItems.first?.title == "12" && calcItems.first?.arg == "12" &&
               calcItems.first?.defaultAction == .copy && calcItems.first?.previewHTML != nil,
@@ -152,7 +177,7 @@ enum SelfTest {
         let shFlow = Workflow(name: "shell-test", category: "测试", nodes: [shTrigger, shNode, shOut],
                               edges: [WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: shNode.id),
                                       WorkflowEdge(fromNodeID: shNode.id, toNodeID: shOut.id)])
-        let shResult = syncValue { try await WorkflowEngine.run(workflow: shFlow, triggerNodeID: shTrigger.id, initialText: "abc", config: emptyConfig, bundleURL: bundleStub) }
+        let shResult = await outcome { try await WorkflowEngine.run(workflow: shFlow, triggerNodeID: shTrigger.id, initialText: "abc", config: emptyConfig, bundleURL: bundleStub) }
         check((try? shResult.get())?.items.first?.arg == "shell-abc", "引擎：内联 Shell 卡片透传输入")
 
         let bundleTemp = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-bundle-test-\(UUID().uuidString)", isDirectory: true)
@@ -162,7 +187,7 @@ enum SelfTest {
         let fileFlow = Workflow(name: "file-shell-test", category: "测试", nodes: [shTrigger, fileNode, shOut],
                                 edges: [WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: fileNode.id),
                                         WorkflowEdge(fromNodeID: fileNode.id, toNodeID: shOut.id)])
-        let fileResult = syncValue { try await WorkflowEngine.run(workflow: fileFlow, triggerNodeID: shTrigger.id, initialText: "abc", config: emptyConfig, bundleURL: bundleTemp) }
+        let fileResult = await outcome { try await WorkflowEngine.run(workflow: fileFlow, triggerNodeID: shTrigger.id, initialText: "abc", config: emptyConfig, bundleURL: bundleTemp) }
         check((try? fileResult.get())?.items.first?.arg == "file-abc", "引擎：运行包内 scripts/echo.sh 资源文件")
         try? FileManager.default.removeItem(at: bundleTemp)
 
@@ -175,14 +200,14 @@ enum SelfTest {
             return (Workflow(name: name, category: "测试", nodes: [trg, sh, out],
                              edges: [e1, WorkflowEdge(fromNodeID: sh.id, toNodeID: out.id)]), trg.id)
         }
-        func runArg(_ flow: (Workflow, UUID), input: String = "", providers: TriggerInputProviders = .live, bundle: URL = bundleStub) -> String {
-            let res = syncValue { try await WorkflowEngine.run(workflow: flow.0, triggerNodeID: flow.1, initialText: input, config: emptyConfig, bundleURL: bundle, providers: providers) }
+        func runArg(_ flow: (Workflow, UUID), input: String = "", providers: TriggerInputProviders = .live, bundle: URL = bundleStub) async -> String {
+            let res = await outcome { try await WorkflowEngine.run(workflow: flow.0, triggerNodeID: flow.1, initialText: input, config: emptyConfig, bundleURL: bundle, providers: providers) }
             if case .success(let r) = res { return r.items.first?.arg ?? "" }
             return "ERR"
         }
-        let valA = runArg(edgeParamFlow("edge-A", params: [EdgeParam(key: "NICIAS_TEST_SCOPED_KEY", value: "flowA")]))
-        let valB = runArg(edgeParamFlow("edge-B", params: [EdgeParam(key: "NICIAS_TEST_SCOPED_KEY", value: "flowB")]))
-        let valC = runArg(edgeParamFlow("edge-C", params: []))
+        let valA = await runArg(edgeParamFlow("edge-A", params: [EdgeParam(key: "NICIAS_TEST_SCOPED_KEY", value: "flowA")]))
+        let valB = await runArg(edgeParamFlow("edge-B", params: [EdgeParam(key: "NICIAS_TEST_SCOPED_KEY", value: "flowB")]))
+        let valC = await runArg(edgeParamFlow("edge-C", params: []))
         check(valA == "flowA" && valB == "flowB" && valC == "missing", "连线键值对参数注入脚本环境变量并按路径隔离")
 
         func workflowEnvFlow(_ name: String, env: [WorkflowEnvVar], edgeParams: [EdgeParam]) -> (Workflow, UUID) {
@@ -194,14 +219,14 @@ enum SelfTest {
             return (Workflow(name: name, category: "测试", nodes: [trg, sh, out],
                              edges: [e1, WorkflowEdge(fromNodeID: sh.id, toNodeID: out.id)], env: env), trg.id)
         }
-        let envValA = runArg(workflowEnvFlow("wf-env-A", env: [WorkflowEnvVar(key: "WORKFLOW_KEY", value: "flowA")], edgeParams: [EdgeParam(key: "EDGE_KEY", value: "lineA")]))
-        let envValB = runArg(workflowEnvFlow("wf-env-B", env: [WorkflowEnvVar(key: "WORKFLOW_KEY", value: "flowB")], edgeParams: []))
-        let envValOverride = runArg(workflowEnvFlow("wf-env-override", env: [WorkflowEnvVar(key: "EDGE_KEY", value: "from-flow")], edgeParams: [EdgeParam(key: "EDGE_KEY", value: "from-edge")]))
+        let envValA = await runArg(workflowEnvFlow("wf-env-A", env: [WorkflowEnvVar(key: "WORKFLOW_KEY", value: "flowA")], edgeParams: [EdgeParam(key: "EDGE_KEY", value: "lineA")]))
+        let envValB = await runArg(workflowEnvFlow("wf-env-B", env: [WorkflowEnvVar(key: "WORKFLOW_KEY", value: "flowB")], edgeParams: []))
+        let envValOverride = await runArg(workflowEnvFlow("wf-env-override", env: [WorkflowEnvVar(key: "EDGE_KEY", value: "from-flow")], edgeParams: [EdgeParam(key: "EDGE_KEY", value: "from-edge")]))
         check(envValA == "flowA/lineA" && envValB == "flowB/none" && envValOverride == "missing/from-edge",
               "workflow 固定环境变量隔离注入，连线参数覆盖同名变量")
 
         let mockProviders = TriggerInputProviders(clipboard: { "  from clipboard  " }, selection: { "  selected text  " }, isLive: false)
-        func edgeSourceValue(_ source: EdgeInputSource, fixed: String = "", params: [EdgeParam] = []) -> String {
+        func edgeSourceValue(_ source: EdgeInputSource, fixed: String = "", params: [EdgeParam] = []) async -> String {
             let trg = WorkflowNode.defaultInput(x: 0, y: 0)
             let sh = WorkflowNode.processor(.shell, value: #"printf 'got:%s|%s' "${NICIAS_INPUT:-}" "${API_KEY:-none}""#, x: 200, y: 0)
             let out = WorkflowNode.output(x: 400, y: 0)
@@ -211,13 +236,18 @@ enum SelfTest {
             e1.params = params
             let wf = Workflow(name: "edge-source-\(source.rawValue)", category: "测试", nodes: [trg, sh, out],
                               edges: [e1, WorkflowEdge(fromNodeID: sh.id, toNodeID: out.id)])
-            return runArg((wf, trg.id), input: "upstream-text", providers: mockProviders)
+            return await runArg((wf, trg.id), input: "upstream-text", providers: mockProviders)
         }
-        check(edgeSourceValue(.upstream) == "got:upstream-text|none" &&
-              edgeSourceValue(.clipboard) == "got:from clipboard|none" &&
-              edgeSourceValue(.selection) == "got:selected text|none" &&
-              edgeSourceValue(.fixedText, fixed: "fixed-value", params: [EdgeParam(key: "API_KEY", value: "k1")]) == "got:fixed-value|k1" &&
-              edgeSourceValue(.empty) == "got:|none",
+        let fromUpstream = await edgeSourceValue(.upstream)
+        let fromClipboard = await edgeSourceValue(.clipboard)
+        let fromSelection = await edgeSourceValue(.selection)
+        let fromFixedText = await edgeSourceValue(.fixedText, fixed: "fixed-value", params: [EdgeParam(key: "API_KEY", value: "k1")])
+        let fromEmpty = await edgeSourceValue(.empty)
+        check(fromUpstream == "got:upstream-text|none" &&
+              fromClipboard == "got:from clipboard|none" &&
+              fromSelection == "got:  selected text  |none" &&
+              fromFixedText == "got:fixed-value|k1" &&
+              fromEmpty == "got:|none",
               "连线传入来源：上游 / 剪贴板 / 选中文字 / 固定文本 / 空内容")
 
         let cmdBundle = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-cmd-test-\(UUID().uuidString)", isDirectory: true)
@@ -227,7 +257,7 @@ enum SelfTest {
         let cmdFlow = Workflow(name: "cmd-test", category: "测试", nodes: [shTrigger, cmdShell, shOut],
                                edges: [WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: cmdShell.id),
                                        WorkflowEdge(fromNodeID: cmdShell.id, toNodeID: shOut.id)])
-        let cmdOutcome = syncValue { try await WorkflowEngine.run(workflow: cmdFlow, triggerNodeID: shTrigger.id, initialText: "x", config: emptyConfig, bundleURL: cmdBundle) }
+        let cmdOutcome = await outcome { try await WorkflowEngine.run(workflow: cmdFlow, triggerNodeID: shTrigger.id, initialText: "x", config: emptyConfig, bundleURL: cmdBundle) }
         check((try? cmdOutcome.get())?.items.first?.arg == "cwd-ok", "脚本卡片在 workflow 包根目录执行")
         let argScript = """
         import sys, json
@@ -247,7 +277,7 @@ enum SelfTest {
                               env: [WorkflowEnvVar(key: "FLOW_FIXED", value: "flow-env")])
             return (wf, trg.id)
         }
-        check(runArg(argFlow(edgeParams: [EdgeParam(key: "API_KEY", value: "sk-x")]), input: "hello world", bundle: cmdBundle) == "hello world|sk-x|2|API_KEY",
+        check(await runArg(argFlow(edgeParams: [EdgeParam(key: "API_KEY", value: "sk-x")]), input: "hello world", bundle: cmdBundle) == "hello world|sk-x|2|API_KEY",
               "命令行简写：$A=上游内容，$K=连线键值对 JSON 字典")
         let imgData = Data([0x89, 0x50, 0x4E, 0x47])
         let imgProviderData = TriggerInputProviders(clipboard: { "" }, selection: { nil }, isLive: false, clipboardImage: { imgData })
@@ -258,7 +288,7 @@ enum SelfTest {
         imgEdge.inputSource = EdgeInputSource.clipboard.rawValue
         let imgFlow = Workflow(name: "image-edge-test", category: "测试", nodes: [imgTrigger, imgShell, imgOut],
                                edges: [imgEdge, WorkflowEdge(fromNodeID: imgShell.id, toNodeID: imgOut.id)])
-        let imgOutcome = syncValue { try await WorkflowEngine.run(workflow: imgFlow, triggerNodeID: imgTrigger.id, initialText: "", config: emptyConfig, bundleURL: cmdBundle, providers: imgProviderData) }
+        let imgOutcome = await outcome { try await WorkflowEngine.run(workflow: imgFlow, triggerNodeID: imgTrigger.id, initialText: "", config: emptyConfig, bundleURL: cmdBundle, providers: imgProviderData) }
         check((try? imgOutcome.get())?.items.first?.arg == "image:4", "剪贴板图片通过连线传入脚本：临时 input.png + NICIAS_INPUT_FILE")
         try? FileManager.default.removeItem(at: cmdBundle)
 
@@ -273,10 +303,25 @@ enum SelfTest {
                                       WorkflowEdge(fromNodeID: sh.id, toNodeID: out.id)])
             return (wf, trg.id)
         }
-        check(runArg(inputFlow(source: .clipboard), providers: mockProviders) == "in:from clipboard" &&
-              runArg(inputFlow(source: .selection), providers: mockProviders) == "in:selected text" &&
-              runArg(inputFlow(source: .paletteInput, delay: 0.5), input: "typed word") == "in:typed word",
+        let clipboardInput = await runArg(inputFlow(source: .clipboard), providers: mockProviders)
+        let selectionInput = await runArg(inputFlow(source: .selection), providers: mockProviders)
+        let paletteInput = await runArg(inputFlow(source: .paletteInput, delay: 0.5), input: "typed word")
+        check(clipboardInput == "in:from clipboard" &&
+              selectionInput == "in:  selected text" &&
+              paletteInput == "in:typed word",
               "触发输入来源：剪贴板 / 选中文本 / 面板输入框")
+        let rawSelection = "  第一段\r\n\r\n\tsecond   line\n  "
+        let multiline = TriggerInputProviders(clipboard: { "" }, selection: { rawSelection }, isLive: false)
+        for isEdge in [false, true] {
+            var (flow, triggerID) = inputFlow(source: isEdge ? .none : .selection)
+            if isEdge { flow.edges[0].inputSource = EdgeInputSource.selection.rawValue }
+            flow.nodes[1].value = #"printf '<%s>|<%s>' "$A" "$NICIAS_SELECTION""#
+            check(await runArg((flow, triggerID), providers: multiline) == "<\(rawSelection)>|<\(rawSelection)>",
+                  "\(isEdge ? "连线" : "触发器")选区保留换行、缩进和首尾空格")
+        }
+        await testConcurrentRuns()
+        await testWorkflowComponents()
+        await testProcessCancellation()
         let promptNode = WorkflowNode.prompt(x: 0, y: 0)
         let directHotkeyNode = WorkflowNode.hotkey(nil, x: 0, y: 0)
         check(promptNode.inputSourceKind == .paletteInput && promptNode.producesTriggerContent && !directHotkeyNode.producesTriggerContent,
@@ -289,7 +334,7 @@ enum SelfTest {
                                  edges: [WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: delayShell.id),
                                          WorkflowEdge(fromNodeID: delayShell.id, toNodeID: delayOut.id)])
         let delayStart = Date()
-        let delayValue = runArg((delayFlow, shTrigger.id), input: "x")
+        let delayValue = await runArg((delayFlow, shTrigger.id), input: "x")
         check(delayValue == "delayed:x" && Date().timeIntervalSince(delayStart) >= 0.06, "卡片延迟：执行前等待设定的秒数")
 
         // Fan-out branching
@@ -302,7 +347,7 @@ enum SelfTest {
                                        WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: fanB.id),
                                        WorkflowEdge(fromNodeID: fanA.id, toNodeID: fanOutA.id),
                                        WorkflowEdge(fromNodeID: fanB.id, toNodeID: fanOutB.id)])
-        let fanOutcome = syncValue { try await WorkflowEngine.run(workflow: fanFlow, triggerNodeID: shTrigger.id, initialText: "x", config: emptyConfig, bundleURL: bundleStub) }
+        let fanOutcome = await outcome { try await WorkflowEngine.run(workflow: fanFlow, triggerNodeID: shTrigger.id, initialText: "x", config: emptyConfig, bundleURL: bundleStub) }
         let fanArgs = (try? fanOutcome.get())?.items.compactMap { $0.arg } ?? []
         check(fanArgs.contains("Ax") && fanArgs.contains("Bx"), "引擎：一张卡片的输出可以分叉连到多条流")
 
@@ -320,7 +365,7 @@ enum SelfTest {
                                                      params: [EdgeParam(key: "OCR_TYPE", value: "Accurate")]),
                                         WorkflowEdge(fromNodeID: shotNode.id, toNodeID: shotShell.id),
                                         WorkflowEdge(fromNodeID: shotShell.id, toNodeID: shotOut.id)])
-        let shotArg = runArg((shotFlow, shotTrigger.id), providers: shotProviders)
+        let shotArg = await runArg((shotFlow, shotTrigger.id), providers: shotProviders)
         check(shotArg.hasPrefix("/tmp/nicias-fake-shot.png|Accurate|") && shotArg.contains("\"OCR_TYPE\":\"Accurate\""),
               "截图动作：输出临时 PNG 路径，连线键值参数穿透传给后续脚本")
 
@@ -342,23 +387,14 @@ enum SelfTest {
                                                       params: [EdgeParam(key: "KEEP", value: "yes")]),
                                          WorkflowEdge(fromNodeID: musicNextNode.id, toNodeID: musicVolNode.id),
                                          WorkflowEdge(fromNodeID: musicVolNode.id, toNodeID: musicOut.id)])
-        let musicOutcome = syncValue { try await WorkflowEngine.run(workflow: musicFlow, triggerNodeID: musicTrigger.id, initialText: "hello", config: emptyConfig, bundleURL: bundleStub, providers: musicProviders) }
+        let musicOutcome = await outcome { try await WorkflowEngine.run(workflow: musicFlow, triggerNodeID: musicTrigger.id, initialText: "hello", config: emptyConfig, bundleURL: bundleStub, providers: musicProviders) }
         let musicResult = try? musicOutcome.get()
         check(performedMusicActions == [.nextTrack, .volumeUp] && musicResult?.items.first?.arg == "hello" && musicResult?.didSideEffect == true,
               "Apple Music 动作：按顺序执行子动作、透传上游内容并标记为已产生副作用")
         check(WorkflowNode(kind: .appleMusic, x: 0, y: 0).displayTitle == "Apple Music · 播放 / 暂停" &&
               musicNextNode.displayTitle == "Apple Music · 下一首" && musicNextNode.appleMusicAction == .nextTrack,
               "Apple Music 动作卡片标题随子动作变化")
-        let queueA = URL(fileURLWithPath: "/tmp/nicias-queue/01 First.m4a")
-        let queueB = URL(fileURLWithPath: "/tmp/nicias-queue/02 Second.m4a")
-        let queueC = URL(fileURLWithPath: "/tmp/nicias-queue/03 Third.m4a")
-        let queueScript = AppleMusicController.makeQueueScript(queue: [queueA, queueB, queueC], selected: queueB)
-        let posA = queueScript.range(of: queueA.path)?.lowerBound
-        let posB = queueScript.range(of: queueB.path)?.lowerBound
-        let posC = queueScript.range(of: queueC.path)?.lowerBound
-        check(posA != nil && posB != nil && posC != nil && posA! < posB! && posB! < posC! &&
-              queueScript.contains("set shuffle enabled to false") && queueScript.contains("play chosenTrack"),
-              "音乐库播放队列：按专辑曲目顺序创建 Nicias Queue 并播放选中歌曲")
+        await testMusicPlayback()
 
         // Copy to clipboard + pass-through toggle
         var copiedCapture = ""
@@ -370,7 +406,7 @@ enum SelfTest {
                                 edges: [WorkflowEdge(fromNodeID: shTrigger.id, toNodeID: copyNode.id),
                                         WorkflowEdge(fromNodeID: copyNode.id, toNodeID: notifyNode.id),
                                         WorkflowEdge(fromNodeID: notifyNode.id, toNodeID: copyOut.id)])
-        let copyValue = runArg((copyFlow, shTrigger.id), input: "orig", providers: copyProviders)
+        let copyValue = await runArg((copyFlow, shTrigger.id), input: "orig", providers: copyProviders)
         check(copiedCapture == "复制：orig" && copyValue == "复制：orig", "复制到剪贴板：output 透传实际复制内容，可继续接显示通知等卡片")
         var terminalCopyNode = WorkflowNode.action(.copyToClipboard, value: "", x: 200, y: 0)
         terminalCopyNode.passThrough = false
@@ -382,7 +418,7 @@ enum SelfTest {
                                                 WorkflowEdge(fromNodeID: terminalNotify.id, toNodeID: terminalOut.id)])
         var terminalCapture = ""
         let terminalProviders = TriggerInputProviders(clipboard: { "" }, selection: { nil }, isLive: false, writeClipboard: { terminalCapture = $0 })
-        let terminalOutcome = syncValue { try await WorkflowEngine.run(workflow: terminalCopyFlow, triggerNodeID: shTrigger.id, initialText: "stop-here", config: emptyConfig, bundleURL: bundleStub, providers: terminalProviders) }
+        let terminalOutcome = await outcome { try await WorkflowEngine.run(workflow: terminalCopyFlow, triggerNodeID: shTrigger.id, initialText: "stop-here", config: emptyConfig, bundleURL: bundleStub, providers: terminalProviders) }
         let terminalResult = try? terminalOutcome.get()
         check(terminalCapture == "stop-here" && terminalResult?.wantsPalette == false && terminalResult?.items.isEmpty == true,
               "复制到剪贴板：关闭透传后复制完成即停止分支")
@@ -394,7 +430,7 @@ enum SelfTest {
         let jsonFlow = Workflow(name: "json-array-test", category: "测试", nodes: [jsonTrigger, jsonShell, jsonOut],
                                 edges: [WorkflowEdge(fromNodeID: jsonTrigger.id, toNodeID: jsonShell.id),
                                         WorkflowEdge(fromNodeID: jsonShell.id, toNodeID: jsonOut.id)])
-        let jsonResult = try? syncValue { try await WorkflowEngine.run(workflow: jsonFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub) }.get()
+        let jsonResult = try? await WorkflowEngine.run(workflow: jsonFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub)
         check(jsonResult?.items.count == 2 && jsonResult?.items[0].title == "gospel" && jsonResult?.items[0].subtitle.contains("福音") == true &&
               jsonResult?.items[0].arg == "福音" && jsonResult?.items[1].title == "grace",
               "结果输出：脚本 stdout 的 JSON 数组渲染成多条面板结果")
@@ -406,7 +442,7 @@ enum SelfTest {
         let richFlow = Workflow(name: "json-rich-test", category: "测试", nodes: [jsonTrigger, richShell, jsonOut],
                                 edges: [WorkflowEdge(fromNodeID: jsonTrigger.id, toNodeID: richShell.id),
                                         WorkflowEdge(fromNodeID: richShell.id, toNodeID: jsonOut.id)])
-        let richResult = try? syncValue { try await WorkflowEngine.run(workflow: richFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub) }.get()
+        let richResult = try? await WorkflowEngine.run(workflow: richFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub)
         let richFirst = richResult?.items.first
         check(richResult?.items.count == 2 && richFirst?.title == "**gospel** *n.*" && richFirst?.subtitle2 == "/ˈɡɒspəl/ · noun" &&
               richFirst?.titleWeight == "bold" && richFirst?.titleItalic == true && richFirst?.titleIcon == "book.fill",
@@ -415,7 +451,7 @@ enum SelfTest {
         let tokenFlow = Workflow(name: "json-token-test", category: "测试", nodes: [jsonTrigger, tokenShell, jsonOut],
                                  edges: [WorkflowEdge(fromNodeID: jsonTrigger.id, toNodeID: tokenShell.id),
                                          WorkflowEdge(fromNodeID: tokenShell.id, toNodeID: jsonOut.id)])
-        let tokenItem = (try? syncValue { try await WorkflowEngine.run(workflow: tokenFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub) }.get())?.items.first
+        let tokenItem = (try? await WorkflowEngine.run(workflow: tokenFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub))?.items.first
         check(tokenItem?.subtitle == "译文" && tokenItem?.subtitle2 == "↑ 123 · ↓ 45 tokens",
               "结果输出：prompt_tokens / completion_tokens 自动显示在 subtitle2")
         if let longItem = richResult?.items.dropFirst().first {
@@ -434,7 +470,7 @@ enum SelfTest {
         let groupedFlow = Workflow(name: "grouped-json-test", category: "测试", nodes: [jsonTrigger, groupedShell, jsonOut],
                                    edges: [WorkflowEdge(fromNodeID: jsonTrigger.id, toNodeID: groupedShell.id),
                                            WorkflowEdge(fromNodeID: groupedShell.id, toNodeID: jsonOut.id)])
-        let groupedItem = (try? syncValue { try await WorkflowEngine.run(workflow: groupedFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub) }.get())?.items.first
+        let groupedItem = (try? await WorkflowEngine.run(workflow: groupedFlow, triggerNodeID: jsonTrigger.id, initialText: "", config: emptyConfig, bundleURL: bundleStub))?.items.first
         let groupedChild = groupedItem?.children.first
         check(groupedItem?.subtitle2 == "OALD" && groupedItem?.rowTint != nil && groupedItem?.children.count == 1 &&
               groupedItem?.minimalHeader == true && groupedItem?.largeChildren == true &&
@@ -455,7 +491,7 @@ enum SelfTest {
         kwDisplayNode.value2 = "右下 / {workflow}"
         kwDisplayNode.iconSymbol = "viewfinder"
         let kwDisplayFlow = Workflow(name: "OCR 选项", nodes: [kwDisplayNode])
-        let kwCmdOutcome = syncValue { try await QueryEngine.execute(QueryEngine.parse("oot", config: emptyConfig, workflows: [kwDisplayFlow]), config: emptyConfig, workflows: [kwDisplayFlow]) }
+        let kwCmdOutcome = await outcome { try await QueryEngine.execute(QueryEngine.parse("oot", config: emptyConfig, workflows: [kwDisplayFlow]), config: emptyConfig, workflows: [kwDisplayFlow]) }
         let kwCmdItem = (try? kwCmdOutcome.get())?.first
         check(kwCmdItem?.title == "**精确识别**" && kwCmdItem?.subtitle == "左下 · oot" &&
               kwCmdItem?.subtitle2 == "右下 / OCR 选项" && kwCmdItem?.icon == "viewfinder",
@@ -495,6 +531,7 @@ enum SelfTest {
             fakeTrack("Bohemian Rhapsody", "Queen", "A Night at the Opera", 11, 355),
             fakeTrack("Love of My Life", "Queen", "A Night at the Opera", 9, 219)
         ]
+        await testPaletteComponents(musicLibrary)
         let emptyQuery = MusicLibrarySearch.search(musicLibrary, query: "   ", limit: 10)
         let cappedQuery = MusicLibrarySearch.search(musicLibrary, query: "", limit: 2)
         let artistQuery = MusicLibrarySearch.search(musicLibrary, query: "delain", limit: 10)
@@ -525,13 +562,13 @@ enum SelfTest {
         print("\n[5] 工作流资源包")
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-store-test-\(UUID().uuidString)", isDirectory: true)
         let store = WorkflowStore(directory: tempDir)
-        check(store.loadOrSeed().isEmpty, "资源包存储：空目录不会自动生成任何 workflow")
+        check(store.loadFiles().isEmpty, "资源包存储：空目录不会自动生成任何 workflow")
         let seedNode = WorkflowNode.processor(.shell, value: "echo hello", x: 30, y: 60)
         let seedTrigger = WorkflowNode.keyword("hi", requiresArgument: false, x: 0, y: 0)
         let seeded = [Workflow(name: "测试工作流 A", nodes: [seedTrigger, seedNode], edges: [WorkflowEdge(fromNodeID: seedTrigger.id, toNodeID: seedNode.id)]),
                       Workflow(name: "测试工作流 B", nodes: [], edges: [])]
-        try? store.saveAll(seeded)
-        check(WorkflowStore(directory: tempDir).loadOrSeed().count == seeded.count, "资源包存储：手动保存后读取 .nicias 包")
+        try? store.saveChanges(seeded)
+        check(WorkflowStore(directory: tempDir).loadFiles().count == seeded.count, "资源包存储：手动保存后读取 .nicias 包")
         if let first = seeded.first {
             let pkg = store.packageURL(for: first.id)
             check(FileManager.default.fileExists(atPath: pkg.appendingPathComponent("workflow.json").path) &&
@@ -541,11 +578,14 @@ enum SelfTest {
                   "资源包结构：workflow.json / scripts / resources / bin")
             try? store.writeResource(workflowID: first.id, relativePath: "scripts/hello.sh", text: "echo hi")
             check(store.readResource(workflowID: first.id, relativePath: "scripts/hello.sh") == "echo hi", "资源包：读写包内脚本")
-            if let img = makeTextImage("N") {
+            if let img = makeTestIcon() {
                 let imgURL = tempDir.appendingPathComponent("icon-src.png")
                 try? img.write(to: imgURL)
                 try? store.setBundleIcon(for: first.id, from: imgURL)
-                check(store.iconURL(for: first.id) != nil, "资源包：icon.png 自定义图标")
+                let icon = store.iconURL(for: first.id).flatMap { try? Data(contentsOf: $0) }.flatMap { NSBitmapImageRep(data: $0) }
+                check(icon?.pixelsWide == 256 && icon?.pixelsHigh == 128, "资源包：icon.png 等比缩放至最长边 256 像素")
+            } else {
+                check(false, "测试图标生成")
             }
             let sourceFile = tempDir.appendingPathComponent("note.txt")
             try? "hello".write(to: sourceFile, atomically: true, encoding: .utf8)
@@ -558,8 +598,8 @@ enum SelfTest {
             WorkflowEnvVar(key: "SECRET_TOKEN", value: "local-secret", exportValue: false),
             WorkflowEnvVar(key: "PUBLIC_BASE", value: "https://example.com", exportValue: true)
         ]
-        try? store.saveAll(modified)
-        let reloaded = WorkflowStore(directory: tempDir).loadOrSeed()
+        try? store.saveChanges(modified)
+        let reloaded = WorkflowStore(directory: tempDir).loadFiles()
         let reloadedFirst = reloaded.first(where: { $0.id == modified[0].id })
         check(reloaded.count == seeded.count && reloadedFirst?.name == "改名测试工作流" &&
               reloadedFirst?.env.first(where: { $0.key == "SECRET_TOKEN" })?.value == "local-secret",
@@ -567,7 +607,8 @@ enum SelfTest {
         if let first = modified.first {
             let legacyDir = tempDir.appendingPathComponent("legacy-folder.nicias", isDirectory: true)
             try? FileManager.default.copyItem(at: store.packageURL(for: first.id), to: legacyDir)
-            if let legacyImported = try? store.importPackage(from: legacyDir) {
+            if let legacyImported = try? await store.prepareImport(from: legacyDir) {
+                try? store.saveChanges([legacyImported])
                 check(legacyImported.name == first.name && legacyImported.nodes.count == first.nodes.count, "资源包：兼容导入旧版 .nicias 文件夹")
             } else {
                 check(false, "资源包：兼容导入旧版 .nicias 文件夹")
@@ -580,7 +621,9 @@ enum SelfTest {
             let hasFinderIcon = getxattr(exportURL.path, "com.apple.FinderInfo", nil, 0, 0, 0) > 0 ||
                 getxattr(exportURL.path, "com.apple.ResourceFork", nil, 0, 0, 0) > 0
             check(hasFinderIcon, "资源包：导出时写入 .nicias 专属文件图标")
-            if let imported = try? store.importPackage(from: exportURL) {
+            if let imported = try? await store.prepareImport(from: exportURL) {
+                try? store.saveChanges([imported])
+                check(store.loadFiles { _ in }.contains { $0.id == imported.id }, "导入完成后可从磁盘重新载入")
                 let secret = imported.env.first(where: { $0.key == "SECRET_TOKEN" })
                 let pub = imported.env.first(where: { $0.key == "PUBLIC_BASE" })
                 check(imported.id != first.id && imported.name == first.name && imported.nodes.count == first.nodes.count &&
@@ -600,11 +643,25 @@ enum SelfTest {
             } else {
                 check(false, "资源包解压")
             }
-            let sourceReloaded = WorkflowStore(directory: tempDir).loadOrSeed().first(where: { $0.id == first.id })
+            let source = store.packageURL(for: first.id)
+            do {
+                try store.exportWorkflow(first, to: source)
+                check(false, "导出不能覆盖工作流目录")
+            } catch {
+                check(store.readResource(workflowID: first.id, relativePath: "scripts/hello.sh") == "echo hi",
+                      "导出目标若为工作流目录，保留原包")
+            }
+            let sourceReloaded = WorkflowStore(directory: tempDir).loadFiles().first(where: { $0.id == first.id })
             check(sourceReloaded?.env.first(where: { $0.key == "SECRET_TOKEN" })?.value == "local-secret", "资源包：导出后本机仍保留未导出的值")
         }
-        try? store.saveAll([])
-        check(WorkflowStore(directory: tempDir).loadOrSeed().isEmpty, "资源包存储：删除全部后不会重新自动填充")
+        let allIDs = Set(store.loadFiles().map(\.id))
+        try? store.saveChanges([])
+        check(!allIDs.isEmpty && Set(store.loadFiles().map(\.id)) == allIDs, "空快照不会触发删除")
+        try? store.saveChanges([], deleting: allIDs)
+        testSaveRecovery()
+        await testWorkbenchEditing()
+        await testAppLifecycle()
+        check(WorkflowStore(directory: tempDir).loadFiles().isEmpty, "资源包存储：删除全部后不会重新自动填充")
         let loginPlistURL = tempDir.appendingPathComponent("login-test.plist")
         try? LaunchAtLogin.writePlist(to: loginPlistURL, executablePath: "/Applications/Nicias.app/Contents/MacOS/Nicias")
         if let loginData = try? Data(contentsOf: loginPlistURL),
@@ -623,7 +680,10 @@ enum SelfTest {
         // 6. Workbench model
         print("\n[6] 工作台模型")
         let baseWorkflows = seeded
-        let wbModel = WorkbenchModel(workflows: baseWorkflows)
+        let modelDir = FileManager.default.temporaryDirectory.appendingPathComponent("nicias-model-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: modelDir) }
+        let modelStore = WorkflowStore(directory: modelDir)
+        let wbModel = WorkbenchModel(workflows: baseWorkflows, store: modelStore)
         var appliedWorkflows: [Workflow] = []
         wbModel.onApply = { list in appliedWorkflows = list; return [] }
         wbModel.addWorkflow()
@@ -670,9 +730,11 @@ enum SelfTest {
         check(appliedWorkflows.count == baseWorkflows.count + 1 && wbModel.status.contains("已保存"), "工作台模型：保存并触发应用回调")
         wbModel.moveSelected(by: -1)
         check(wbModel.workflows.dropLast().last?.id == newID, "工作台模型：上移 workflow 调整排序")
-        wbModel.deleteSelected()
+        wbModel.deleteSelected { _, _ in true }
         wbModel.saveNow(manual: true)
-        check(wbModel.workflows.count == baseWorkflows.count, "工作台模型：删除 workflow")
+        check(wbModel.workflows.count == baseWorkflows.count &&
+              !FileManager.default.fileExists(atPath: modelStore.packageURL(for: newID).path),
+              "工作台模型：明确删除后才移除工作流包")
         wbModel.adjustCanvasZoom(by: 0.1)
         check(abs(wbModel.canvasZoom - 1.1) < 0.001, "工作台模型：放大画布")
         wbModel.adjustCanvasZoom(by: 10)
@@ -691,7 +753,7 @@ enum SelfTest {
                                           WorkflowEdge(fromNodeID: srcB.id, toNodeID: srcC.id)])
         let existingTarget = WorkflowNode.processor(.shell, value: "echo hi", x: 30, y: 60)
         let targetFlow = Workflow(name: "复制目标 flow", nodes: [existingTarget], edges: [])
-        let clipModel = WorkbenchModel(workflows: [sourceFlow, targetFlow])
+        let clipModel = WorkbenchModel(workflows: [sourceFlow, targetFlow], store: modelStore)
         clipModel.selectNode(srcA.id, additive: false)
         clipModel.selectNode(srcB.id, additive: true)
         check(clipModel.selectedNodeIDs == Set([srcA.id, srcB.id]), "多选：点选 + 追加选择")
@@ -754,5 +816,172 @@ enum SelfTest {
             info("内置远程翻译 / OCR SDK 已移除；在线能力由 workflow 包内的脚本与各自环境变量提供")
         }
         print("\n\(failures == 0 ? "全部通过 ✓" : "失败 \(failures) 项 ✗")")
+    }
+}
+
+extension SelfTest {
+    private static func testSaveRecovery() {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("nicias-save-\(UUID())")
+        defer { try? fm.removeItem(at: root) }
+        let store = WorkflowStore(directory: root)
+        let good = Workflow(name: "good", nodes: [], edges: [])
+        let broken = Workflow(name: "broken", nodes: [], edges: [])
+        let other = Workflow(name: "other", nodes: [], edges: [])
+        do {
+            try store.saveChanges([good, broken, other])
+            try store.writeResource(workflowID: broken.id, relativePath: "scripts/keep.sh", text: "keep")
+            let invalid = store.packageURL(for: broken.id).appendingPathComponent("workflow.json")
+            try Data("{".utf8).write(to: invalid)
+            var warnings: [String] = []
+            let loaded = store.loadFiles { warnings.append($0) }
+            check(loaded.count == 2 && warnings.count == 1 && warnings[0].contains(broken.id.uuidString),
+                  "损坏的包会报告具体目录并跳过加载")
+            let otherJSON = store.packageURL(for: other.id).appendingPathComponent("workflow.json")
+            var external = other
+            external.name = "external"
+            try WorkflowStore.encoder().encode(external).write(to: otherJSON)
+            let model = WorkbenchModel(workflows: loaded, store: store)
+            var applied = 0
+            model.onApply = { _ in applied += 1; return [] }
+            guard let index = loaded.firstIndex(where: { $0.id == good.id }) else {
+                check(false, "正常包仍能加载")
+                return
+            }
+            model.workflows[index].name = "edited"
+            check(model.flushPendingChanges() && applied == 1, "正常包独立保存并生效")
+            check((try? Data(contentsOf: invalid)) == Data("{".utf8) &&
+                  store.readResource(workflowID: broken.id, relativePath: "scripts/keep.sh") == "keep",
+                  "保存其他修改不会误删损坏包及其脚本")
+            check(store.loadFiles { _ in }.contains { $0.name == "external" }, "未编辑的工作流不会被旧快照覆盖")
+
+            // A plain file in place of a directory fails reliably even on a privileged test runner.
+            let blocker = root.appendingPathComponent("blocked")
+            try Data().write(to: blocker)
+            let blocked = WorkflowStore(directory: blocker)
+            let draft = WorkbenchModel(workflows: [], store: blocked)
+            draft.onApply = { _ in applied += 1; return [] }
+            draft.addWorkflow()
+            check(!draft.flushPendingChanges() && draft.saveError != nil && draft.hasPendingChanges &&
+                  draft.workflows.count == 1 && applied == 1, "保存失败保留草稿，不触发生效回调")
+            let file = WorkflowResourceID(workflowID: draft.workflows[0].id, relativePath: "scripts/test.txt")
+            draft.editResource(file, text: "pending")
+            check(draft.readResource(file) == "pending", "写入失败仍可读回资源草稿")
+            try fm.removeItem(at: blocker)
+            check(draft.flushPendingChanges() && draft.saveError == nil && !draft.hasPendingChanges &&
+                  applied == 2 && blocked.loadFiles().count == 1 &&
+                  blocked.readResource(workflowID: draft.workflows[0].id, relativePath: "scripts/test.txt") == "pending",
+                  "恢复可写后重试保存资源和草稿，只生效一次")
+
+            let failed = Workflow(name: "blocked", nodes: [], edges: [])
+            let badPath = store.packageURL(for: failed.id)
+            try Data().write(to: URL(fileURLWithPath: badPath.path, isDirectory: false))
+            var changed = good
+            changed.name = "uncommitted"
+            do {
+                try store.saveChanges([changed, failed], deleting: [other.id])
+                check(false, "批量保存遇到错误应抛出")
+            } catch {
+                let names = store.loadFiles { _ in }.map(\.name)
+                check(names.contains("edited") && names.contains("external"), "批量写入失败回滚且不执行删除")
+            }
+        } catch {
+            check(false, "保存异常与恢复测试", error.localizedDescription)
+        }
+    }
+
+    private static func testConcurrentRuns() async {
+        let trigger = WorkflowNode.defaultInput(x: 0, y: 0)
+        let script = WorkflowNode.processor(.shell, value: #"sleep 0.05; printf '%s|%s|' "$A" "$NICIAS_CLIPBOARD"; cat "$NICIAS_INPUT_FILE""#, x: 100, y: 0)
+        let output = WorkflowNode.output(x: 200, y: 0)
+        let flow = Workflow(name: "parallel", nodes: [trigger, script, output],
+                            edges: [WorkflowEdge(fromNodeID: trigger.id, toNodeID: script.id),
+                                    WorkflowEdge(fromNodeID: script.id, toNodeID: output.id)])
+        let tasks = (0..<4).map { index in
+            Task { @MainActor in
+                let input = "text-\(index)"
+                let providers = TriggerInputProviders(clipboard: { "mock-\(index)" }, selection: { nil }, isLive: false)
+                let result = try await WorkflowEngine.run(workflow: flow, triggerNodeID: trigger.id,
+                    initialText: input, config: AppConfig(), bundleURL: FileManager.default.temporaryDirectory,
+                    providers: providers)
+                return result.items.first?.arg == "\(input)|mock-\(index)|\(input)"
+            }
+        }
+        var matches = 0
+        for task in tasks {
+            if (try? await task.value) == true { matches += 1 }
+        }
+        check(matches == tasks.count, "并发工作流各自保留输入、剪贴板快照和临时文件")
+    }
+
+    private static func testProcessCancellation() async {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("nicias-cancel-\(UUID())")
+        defer { try? fm.removeItem(at: dir) }
+        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        catch { check(false, "取消测试初始化", error.localizedDescription); return }
+        let trigger = WorkflowNode.defaultInput(x: 0, y: 0)
+        let slow = WorkflowNode.processor(.shell, value: """
+            printf '%s' "$NICIAS_INPUT_FILE" > input-path
+            /bin/zsh -c 'trap "" TERM; echo $$ > child; sleep 1; echo stale > late' &
+            wait
+            printf old
+            """, x: 100, y: 0)
+        let copy = WorkflowNode.action(.copyToClipboard, value: "", x: 200, y: 0)
+        let flow = Workflow(name: "cancel-test", nodes: [trigger, slow, copy],
+                            edges: [WorkflowEdge(fromNodeID: trigger.id, toNodeID: slow.id),
+                                    WorkflowEdge(fromNodeID: slow.id, toNodeID: copy.id)])
+        var copied = false
+        let mock = TriggerInputProviders(clipboard: { "" }, selection: { nil }, isLive: false,
+                                         writeClipboard: { _ in copied = true })
+        let cancellation = await outcome { () async throws -> Bool in
+            let task = Task {
+                try await WorkflowEngine.run(workflow: flow, triggerNodeID: trigger.id, initialText: "test",
+                                             config: AppConfig(), bundleURL: dir, providers: mock)
+            }
+            let marker = dir.appendingPathComponent("child").path
+            for _ in 0..<300 {
+                if fm.fileExists(atPath: marker) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let started = fm.fileExists(atPath: marker)
+            task.cancel()
+            do { _ = try await task.value; return false }
+            catch is CancellationError { return started }
+        }
+        check((try? cancellation.get()) == true && !copied, "取消已启动的脚本后不会写入剪贴板")
+        let path = try? String(contentsOf: dir.appendingPathComponent("input-path"), encoding: .utf8)
+        check(path.map { !$0.isEmpty && !fm.fileExists(atPath: $0) } == true, "取消脚本后清理输入临时文件")
+        let child = try? String(contentsOf: dir.appendingPathComponent("child"), encoding: .utf8)
+        let pid = child.flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let gone = pid.map { $0 > 1 && kill($0, 0) == -1 && errno == ESRCH } == true
+        check(gone && !fm.fileExists(atPath: dir.appendingPathComponent("late").path),
+              "取消后回收忽略 TERM 的子进程", "已回收=\(gone)")
+
+        func shell(_ script: String, timeout: TimeInterval) async -> Result<String, Error> {
+            await outcome {
+                try await WorkflowProcess.run(executable: URL(fileURLWithPath: "/bin/zsh"),
+                                              arguments: ["-c", script], environment: [:],
+                                              currentDirectory: dir, timeout: timeout)
+            }
+        }
+        let unavailable = await outcome {
+            try await WorkflowProcess.run(executable: dir.appendingPathComponent("missing"), arguments: [],
+                                          environment: [:], currentDirectory: dir, timeout: 1)
+        }
+        if case .failure(let error) = unavailable {
+            check(error.localizedDescription.contains("无法启动"), "脚本无法启动时报告失败")
+        } else { check(false, "缺失脚本不能视为成功") }
+        let timedOut = await shell("trap '' TERM; sleep 2", timeout: 0.1)
+        if case .failure(let error) = timedOut {
+            check(error.localizedDescription.contains("超时"), "超时与主动取消分别报告")
+        } else { check(false, "超时应终止脚本") }
+        let large = await shell("head -c 262144 /dev/zero >&2; head -c 262144 /dev/zero", timeout: 5)
+        check((try? large.get())?.utf8.count == 262144, "并行读取大量标准输出和错误输出，不截断或阻塞")
+        let failed = await shell("echo example >&2; exit 7", timeout: 5)
+        if case .failure(let error) = failed {
+            check(error.localizedDescription.contains("7") && error.localizedDescription.contains("example"),
+                  "脚本失败保留退出码与错误信息")
+        } else { check(false, "非零退出码不能视为成功") }
     }
 }

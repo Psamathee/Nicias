@@ -6,6 +6,7 @@ import Carbon
 enum PermissionKind {
     case accessibility
     case screenRecording
+    case musicAutomation
 }
 
 struct AppError: LocalizedError {
@@ -47,6 +48,25 @@ struct KeyCombo: Codable, Equatable {
 struct AppConfig: Codable, Equatable {
     var mainHotkey: KeyCombo? = .mainPalette
     var autoPaste: Bool = false
+    var builtIns = BuiltInSettings()
+}
+
+// Older versions omitted a cleared main shortcut and had no built-in settings.
+extension AppConfig {
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        mainHotkey = try data.decodeIfPresent(KeyCombo.self, forKey: .mainHotkey)
+        autoPaste = try data.decodeIfPresent(Bool.self, forKey: .autoPaste) ?? false
+        builtIns = try data.decodeIfPresent(BuiltInSettings.self, forKey: .builtIns) ?? BuiltInSettings()
+    }
+}
+
+/// Resolving an SF Symbol can start an AppKit session. Command-line tests supply
+/// an in-memory catalog scoped to their task so they can run without a window server.
+enum SystemSymbols {
+    @TaskLocal static var image: @MainActor @Sendable (String) -> NSImage? = {
+        NSImage(systemSymbolName: $0, accessibilityDescription: nil)
+    }
 }
 
 // MARK: - Palette results
@@ -61,7 +81,7 @@ enum PaletteCommand: Equatable {
     case expandFileSearch(String)
     /// Plays one album queue starting at `startIndex`; Music's next/previous follow the
     /// album track order.
-    case playMusic(queue: [URL], startIndex: Int)
+    case playMusic(queue: [URL], startIndex: Int, album: String)
 }
 
 enum DefaultAction: Equatable {
@@ -75,7 +95,7 @@ struct AudioRequest: Equatable {
     let language: String // "en" or "zh"
 }
 
-struct ResultItem {
+struct ResultItem: Sendable {
     var id: String = UUID().uuidString
     var title: String
     var subtitle: String = ""

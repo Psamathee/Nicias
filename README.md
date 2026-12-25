@@ -12,26 +12,27 @@ Nicias 是一个用 Swift / AppKit 编写的原生 macOS 效率启动器与节�
 
 - 菜单栏常驻（无 Dock 图标），`⌥Space` 唤出主面板
 - 原生输入框 + 可扩展结果列表 + 右侧预览区
-- 内置 Bing / Google / 本地文件搜索
+- 自定义默认搜索结果，支持 Bing、Google、百度、DuckDuckGo、自定义网址和本地文件
 - 内置计算器
-- 内置 Apple Music 音乐库（`⌃⌘↩`）
+- 内置 Apple Music 音乐库（默认 `⌃⌘↩`，可更改或关闭）
 - 可视化节点图工作台：热键触发、关键词触发、Shell / 包内脚本、截图 / Apple Music 动作、剪贴板 / 通知 / 朗读 / 打开链接 / 面板结果
 - `.nicias` 单文件 workflow 包：双击打开、内置解压、自定义文件图标
-- 应用与 `.nicias` 归档均使用扁平矢量风格图标
+- [Nicias 图标](NiciasSource/Artwork/IconPreview.png)将卷轴和羽毛笔合成字母 N。应用使用墨灰底，`.nicias` 归档使用纸白底、墨灰卷轴和浅色羽毛笔。
 
 ## 环境与构建
 
 - macOS 13 或更高版本
-- Apple Silicon（构建脚本目标为 `arm64-apple-macos13.0`；Intel 机器可自行修改 `NiciasSource/build.command` 的目标架构）
-- Xcode Command Line Tools（`swiftc`、`iconutil`、`codesign`）
-- 重新编译 Rust 脚本需要 Rust 工具链，但运行已编译好的二进制不需要安装 Rust
+- Apple Silicon（构建脚本目标为 `arm64-apple-macos13.0`；Intel 机器可自行修改 `scripts/build.sh` 的目标架构）
+- Xcode Command Line Tools，需 Swift 6.2 或更高版本。应用和图标工具均使用 Swift 6 语言模式及完整并发检查。
+- 导入附录的源码包需要 Nicias 1.1.7 或更新版本、本机 Rust 工具链和 Xcode 命令行工具。普通工作流无需安装 Rust。
 
 ```bash
-cd NiciasSource
-./build.command
+./scripts/release.sh
 ```
 
-构建产物为上一级目录的 `Nicias.app`（`../Nicias.app`）。当前使用 ad-hoc 签名：每次重新构建后，macOS 可能要求重新授予「辅助功能 / 屏幕录制 / 自动化」权限。
+脚本通过 Image I/O 生成两套图标。离线自测、签名校验和压缩包解压复验全部通过后，才替换发布目录。
+
+构建产物为 `release/Nicias.app`。默认使用临时签名（ad hoc），重新构建后 macOS 可能要求重新授予辅助功能、屏幕录制或自动化权限。已有代码签名证书时，可将 `NICIAS_SIGN_IDENTITY` 设为钥匙串中固定的签名身份，后续各次构建沿用同一身份。若上个发布包已用证书签名，脚本会在缺少该设置时停止，避免意外切回临时签名。
 
 ## 首次使用
 
@@ -46,14 +47,15 @@ cd NiciasSource
 ## 主面板功能
 
 - **空面板**：只有输入框和「打开工作台」条目。
-- **默认搜索**：任意输入会显示 Bing、Google、本地文件三个选项；本地文件使用 Spotlight 搜索，选中第三项按 `⇧` 展开文件子条目，`↵` 在 Finder 中显示。
+- **默认搜索** 初始顺序为 Bing、Google、本地文件。打开「设置 → 默认结果」，在第一行选「预设 → 百度」，点击「保存」即可将百度设为首选。可逐行开关、上下移动、添加或移除网站，也可以编辑名称和搜索网址。用 `{query}` 表示搜索词，例如 `https://www.baidu.com/s?wd={query}`。
+- **内置功能** 打开「设置 → 通用」可分别开关音乐库、计算器和文件搜索，或修改主面板和音乐库的快捷键。清除快捷键后仍可从菜单打开。工作流动作与快捷键在工作台单独设置。
 - **`find 关键词`**：直接搜索本地文件。
 - **内置计算器**：输入 `1+2*3`、`(1+2)^2`、`sqrt(16)`、`50%`、`log(8, 2)` 等表达式，结果置顶显示，`↵` 复制，`⇧↵` 预览；也支持 `=42` 强制计算。
-- **音乐库 `⌃⌘↩`**：
+- **音乐库（默认 `⌃⌘↩`）**：
   - 本地音乐库按「专辑 → 歌曲」层级展示；
   - 命中艺人列出该艺人全部专辑（折叠，`⇧` 展开全部歌曲）；命中歌曲自动展开对应专辑并显示匹配歌曲；只命中专辑时保持折叠；
   - 右侧显示大封面、艺人、专辑、时长、曲目、专辑曲目数、格式等信息；
-  - `↵` 播放时按当前专辑顺序建立临时播放列表，Music 的下一首 / 上一首会沿专辑顺序切换；
+  - 多碟专辑按碟号和曲号排列。回车播放时优先复用已有的专辑队列，使用 Assistant 的上一首和下一首可跨碟切歌。
   - 索引只存在内存中，不写数据库或缓存文件，不读取音频本体。
 - **面板排版**：结果条目支持 Markdown 富标题、内联 SF Symbol、`subtitle1 / subtitle2 = 65 : 10 : 25` 布局、两行截断、`⇧` 展开完整内容，以及右侧深色半透明 WebKit 预览窗。
 
@@ -69,7 +71,10 @@ cd NiciasSource
 ## `.nicias` 资源包
 
 - 每个 workflow 是 `~/Library/Application Support/Nicias/Workflows/<UUID>.nicias/` 目录包，包含 `workflow.json`、可选 `icon.png`、`scripts/`、`resources/`、`bin/`。
+- 单文件归档只解压一次。Nicias 将解压后的整个包移入工作流目录，直接在这里执行 `./bin/` 和 `./scripts/` 中的程序。解释型脚本保存后下次运行生效。修改 Rust 源码需要重新编译。原始压缩包可移走，无需重复导入。
+- 直接导入一个已展开的旧版文件夹会创建独立副本，保留原文件夹。
 - 「导出…」会生成单个 `.nicias` 文件（zip 格式），并把自定义图标写入文件。
+- 从访达将一个或多个 `.nicias` 拖到工作台，看到数量提示后松开。混选会忽略其他文件和本次重复的路径。编译中追加拖入的文件会排队导入。
 - 双击 `.nicias` 会由 Nicias 打开并导入到工作台；Finder 右键「打开方式」也可以选择 macOS 自带的「归档实用工具」解压。
 - 菜单栏「解压 .nicias 归档…」或工作台「解压…」按钮可以把 `.nicias` 展开为同名文件夹。
 - 导出时，「导出值」未勾选的环境变量只保留变量名，值会被清空。
@@ -95,6 +100,8 @@ cd NiciasSource
 - 环境变量：`TC_SecretId`、`TC_SecretKey`（均为空，需要填写自己的腾讯云密钥）
 - Rust 源码在包内 `scripts/Trans_TencentOCR.rs`、`scripts/Trans_VisionOCR.rs`
 
+这两个识别程序属于工作流。Nicias 运行 Shell 卡片中保存的命令，`$A` 为截图路径，`$K` 为连线参数。更新应用不会重编译工作流内的程序。
+
 ### `DeepSeek Translation.nicias`
 
 - 选中文字后双击左 `Option`：调用 DeepSeek 翻译并给出解释，在面板中展示结果
@@ -109,9 +116,36 @@ cd NiciasSource
 - Rust 源码在包内 `scripts/Trans_MyDict.rs`
 - 说明：要实现这个功能，需要自己在一个服务器上搭建好poxenstuaio/mydict的服务，然后导入牛津英汉、杜登德英词典等等，可以实现英汉、德英、拉英的翻译。
 
+### Rust 源码包
+
+附录四个包只分发工作流配置、Rust 源码和编译清单。导入时核实来源并点「信任并编译」，每批确认一次。底栏显示导入进度，可以取消。每个包独立安装，编译失败不会添加该工作流，已成功安装的其他包会保留。仅解压不会编译。
+
+在 `scripts/rust-build.json` 中用源码文件名指定 `bin/` 下的输出名。例如：
+
+```json
+{
+  "Trans_VisionOCR.rs": ["local_ocr"],
+  "Trans_TencentOCR.rs": ["tencent_ocr"]
+}
+```
+
+- 清单和源码都放在 `scripts/` 下，可通过「添加资源…」加入。每份源码可以对应多个文件名，最多共 32 个输出。只支持可由 `rustc --edition 2021 -O` 独立编译的程序，不运行 Cargo、安装脚本或自定义构建命令。编译时不会执行成品。
+- 工作流直接使用 `./bin/local_ocr` 等原路径。源码包导出时排除生成的 `bin/`。若其中有未声明的文件，导出会停止并提示。旧包没有清单时继续沿用原来的导入和导出方式。
+- 旧工作流若要保留本机配置并改用源码分发，可解压同名新版归档，把其中的 `rust-build.json` 通过「添加资源…」加入旧工作流，再导出。每次重新导入都创建独立的安装目录。
+- 点击工作台垃圾桶会显示待删除的工作流及本机路径。确认后立即永久删除该目录，包含配置和密钥。外部的原始归档保持不变。
+
 ## 权限与隐私
 
-- 应用本体不保存任何 API 密钥，也不使用钥匙串；设置只保存主面板快捷键、自动粘贴、开机自启动等偏好。
+在 Nicias 设置 → 权限中查看运行版本、应用路径及授权状态。要排查截图按键，请在设置 → 通用 → 全局快捷键下展开「截图工作流快捷键」。
+
+- 首次请求录屏使用 ScreenCaptureKit，不会截图或保存窗口列表。若系统没有弹窗或列表里没有 Nicias，在「设置 → 权限」点「重新申请」。录屏重试使用 Core Graphics，辅助功能重试会再次发起系统请求。「前往设置」只打开对应的页面。
+- 录屏或辅助功能列表仍为空时，点「复制应用路径」。在系统设置点 ＋，选择 App 时按 ⇧⌘G 并粘贴路径，确认后开启对应权限。
+- 在「自动化 · 音乐」点击「请求授权」可单独请求控制权限。需要时会打开「音乐」，不会播放或切歌。
+- 提示需要屏幕录制权限，说明按键已触发。若系统开关已开启而应用仍显示未授权，请先彻底退出所有 Nicias 实例，再打开当前版本。仍无效时，在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中移除旧的 Nicias 条目，用加号重新添加当前应用，开启后再退出重开。
+- 若显示「未注册」，检查系统和其他应用的快捷键冲突，然后点「重试注册未生效的快捷键」。同一组合键只列一次，按工作流排序决定优先级，并标明重复触发器数量。
+- 使用附带的 Capture and OCR 工作流测试时，看到框选光标后按 Esc 即可取消。确认选区会运行后续 OCR 步骤，其中 `⌃2` 使用云端服务。
+
+- 应用本体不保存任何 API 密钥，也不使用钥匙串；设置保留全局快捷键、默认搜索网址、内置功能开关、自动粘贴和开机自启动等偏好。请勿把密钥写入搜索网址。
 - Workflow 的固定环境变量保存在对应 `.nicias` 包的 `workflow.json` 中；导出时请确认「导出值」开关，避免把密钥分享出去。
 - 音乐库索引只存在于内存中，不生成缓存或数据库文件。
 - 开机自启动通过 `~/Library/LaunchAgents/local.nicias.Nicias.login.plist` 登录项实现，可在 设置… → 通用 中开关。
@@ -125,6 +159,7 @@ Nicias/
 ├── .gitignore
 ├── NiciasSource/          # 应用源码
 │   ├── Sources/           # Swift 源码
+│   ├── Artwork/           # 图标预览与设计说明
 │   ├── Tools/             # 图标生成脚本
 │   ├── build.command
 │   └── Info.plist
@@ -151,26 +186,27 @@ It is inspired by Alfred's quick panel and workflow philosophy, but it is a comp
 
 - Menu-bar app (no Dock icon); press `⌥Space` to open the main panel
 - Native search field + expandable result list + right-hand preview pane
-- Built-in Bing / Google / local file search
+- Configurable web and local file search results
 - Built-in calculator
 - Built-in Apple Music library (`⌃⌘↩`)
 - Visual node-graph workbench: hotkey triggers, keyword triggers, shell / bundled scripts, screenshot / Apple Music actions, clipboard / notification / speech / open URL / palette output
 - `.nicias` single-file workflow packages: double-click to open, built-in extraction, custom document icon
-- Flat vector icons for both the app and `.nicias` archives
+- [Nicias monogram](NiciasSource/Artwork/IconPreview.png) on an ink-grey tile for the app and an ivory quill on a dark scroll for `.nicias` archives
 
 ## Requirements & Build
 
 - macOS 13 or later
-- Apple Silicon (the build script targets `arm64-apple-macos13.0`; Intel users can change the target architecture in `NiciasSource/build.command`)
-- Xcode Command Line Tools (`swiftc`, `iconutil`, `codesign`)
-- A Rust toolchain is only required to rebuild the Rust scripts; the prebuilt binaries run without Rust installed
+- Apple Silicon (the build script targets `arm64-apple-macos13.0`; Intel users can change the target architecture in `scripts/build.sh`)
+- Xcode Command Line Tools with Swift 6.2 or later. The app and icon renderer build in Swift 6 mode with complete concurrency checking.
+- Importing the four bundled workflows requires Nicias 1.1.7 or later, Rust and Xcode Command Line Tools.
 
 ```bash
-cd NiciasSource
-./build.command
+./scripts/release.sh
 ```
 
-The build output is `../Nicias.app` (one level above `NiciasSource`). The app is ad-hoc signed: after each rebuild, macOS may ask you to re-grant Accessibility / Screen Recording / Automation permissions.
+The script renders both icon families with Image I/O and replaces the release directory after offline tests and signature checks on both the app and its extracted ZIP copy pass.
+
+The build output is `release/Nicias.app`. Ad hoc builds may need renewed macOS privacy permissions after updates. Set `NICIAS_SIGN_IDENTITY` to the same installed code signing identity on each build to keep the signing identity consistent.
 
 ## First Run
 
@@ -185,7 +221,8 @@ The build output is `../Nicias.app` (one level above `NiciasSource`). The app is
 ## Main Panel
 
 - **Empty panel**: only the search field and an "Open Workbench" entry.
-- **Default search**: any input shows Bing, Google, and local file search; local search uses Spotlight; highlight the third item and press `⇧` to expand file child rows, `↵` reveals the file in Finder.
+- **Default search** starts with Bing, Google and local files. Use Settings → Default Results to reorder or hide rows, select a preset such as Baidu, or add a custom search URL with `{query}` as the search term.
+- **Built-in features** can be switched on and off in General. The main panel and music library shortcuts are editable. Clearing a shortcut keeps its menu item available.
 - **`find keyword`**: search local files directly.
 - **Built-in calculator**: enter expressions like `1+2*3`, `(1+2)^2`, `sqrt(16)`, `50%`, `log(8, 2)`; the result is pinned at the top, `↵` copies it, `⇧↵` previews it; `=42` forces evaluation.
 - **Music library `⌃⌘↩`**:
@@ -208,10 +245,15 @@ The build output is `../Nicias.app` (one level above `NiciasSource`). The app is
 ## `.nicias` Packages
 
 - Each workflow is a directory package at `~/Library/Application Support/Nicias/Workflows/<UUID>.nicias/`, containing `workflow.json`, optional `icon.png`, `scripts/`, `resources/`, and `bin/`.
+- A single-file archive is unpacked once. Nicias moves the unpacked package into the workflow directory and runs scripts and executables directly from that package. Importing an existing folder makes an independent copy to preserve the original.
 - "Export…" creates a single `.nicias` file (zip format) and writes the custom icon into the file.
+- Drag one or more local `.nicias` packages from Finder onto the workbench. The drop count excludes unrelated files and duplicate paths. Additional batches wait for the current import to finish.
 - Double-clicking a `.nicias` file opens and imports it in Nicias; Finder's right-click "Open With" can also choose macOS's built-in Archive Utility to extract it.
 - The menu bar item "Extract .nicias Archive…" or the workbench "Extract…" button unpacks a `.nicias` file into a same-named folder.
 - On export, environment variables with "Export value" unchecked keep only their key, and their values are cleared.
+
+- Workflows with `scripts/rust-build.json` map each Rust source filename to a list of output filenames. Approve trusted sources once per import batch. Nicias builds the tools locally in the background and excludes the generated `bin/` from exports. Ordinary packages retain their existing behavior.
+- Confirming deletion removes the selected installation and its settings immediately. The external source archive remains intact.
 
 ## Bundled Workflows (`附录/`)
 
@@ -250,7 +292,10 @@ The following `.nicias` packages are bundled with this repository; import them t
 
 ## Permissions & Privacy
 
-- The app itself stores no API keys and does not use the Keychain; settings only keep the main panel hotkey, auto-paste, launch at login, and similar preferences.
+- Nicias requests Screen Recording and Accessibility directly from macOS. If the system shows no prompt, use Request Again in Settings → Permissions. You can also copy the running app’s path and paste it into the system file chooser with Shift-Command-G. Retry the original action after granting permission.
+- The Automation row can open Music and request access without starting playback.
+
+- The app itself stores no API keys and does not use the Keychain; settings include shortcuts, search URL templates, feature switches, auto-paste and login preferences. Keep secrets out of search URLs.
 - Workflow fixed environment variables are stored in `workflow.json` inside the corresponding `.nicias` package; check the "Export value" toggles before sharing exports so you do not leak keys.
 - The music library index lives only in memory and creates no cache or database files.
 - Launch at login is implemented via the `~/Library/LaunchAgents/local.nicias.Nicias.login.plist` login item, toggled in Settings… → General.
@@ -283,3 +328,12 @@ MIT License — see [LICENSE](LICENSE).
 <p align="center">
   <a href="#zh">中文</a> | <a href="#en">English</a>
 </p>
+
+
+## macOS 发布包
+
+在项目根目录运行 `./scripts/release.sh`，重新编译并打包 macOS 应用。脚本验证签名、压缩并解压复验，将结果放入 `release/`。
+
+- `Nicias.app` 供本机运行。
+- `Nicias-<版本>-macOS-<架构>.zip` 和对应的 `.zip.sha256` 供上传 GitHub Releases。
+- 版本默认读取 `VERSION`。传入版本号可在成功后更新该文件，例如 `./scripts/release.sh 1.2.3`。每次构建成功后，`release/` 只保留本次输出。脚本不执行公证，也不会自动上传。

@@ -3,10 +3,11 @@ import Foundation
 enum WorkflowImportCLI {
     /// Replaces the active workflow store with the imported .nicias packages.
     /// The previous store directory is kept as a timestamped sibling backup.
-    static func run(paths rawPaths: [String]) -> Int32 {
+    static func run(paths rawPaths: [String]) async -> Int32 {
+        let trusted = rawPaths.contains("--trust-rust")
         let paths = rawPaths.filter { !$0.hasPrefix("--") }
         guard !paths.isEmpty else {
-            print("用法：Nicias --import-nicias <a.nicias> <b.nicias> …")
+            print("用法：Nicias --import-nicias [--trust-rust] <a.nicias> <b.nicias> …")
             return 2
         }
         let fm = FileManager.default
@@ -50,20 +51,22 @@ enum WorkflowImportCLI {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
             print("导入 \(url.lastPathComponent) …")
             do {
-                var workflow = try store.importPackage(from: url)
+                var workflow = try await store.prepareImport(from: url) { trusted }
                 patchTriggerInputs(&workflow)
                 imported.append(workflow)
                 let kinds = workflow.nodes.filter { $0.kind.isTrigger }.map { $0.kind.title + "(" + $0.kind.summary(for: $0) + ")" }
                 print("  ✓ \(workflow.name) · \(workflow.nodes.count) 张卡片 · \(workflow.edges.count) 条连线 · 触发：\(kinds.joined(separator: " / "))")
+            } catch is CancellationError {
+                print("  ✗ 未授权编译。仅对已核实的源码包使用 --trust-rust")
             } catch {
                 print("  ✗ 导入失败：\(error.localizedDescription)")
             }
         }
 
-        guard !imported.isEmpty else {
+        guard imported.count == paths.count else {
             try? fm.removeItem(at: storeDir)
             if movedOldStore { try? fm.moveItem(at: backup, to: storeDir) }
-            print("没有成功导入任何 .nicias，已恢复原 workflow 目录")
+            print("导入未全部成功，已恢复原 workflow 目录")
             return 1
         }
 
@@ -72,7 +75,7 @@ enum WorkflowImportCLI {
             imported[index].updatedAt = Date()
         }
         do {
-            try store.saveAll(imported)
+            try store.saveChanges(imported)
         } catch {
             print("✗ 写入新 workflow 目录失败：\(error.localizedDescription)")
             try? fm.removeItem(at: storeDir)

@@ -244,7 +244,7 @@ enum NodeKind: String, Codable, CaseIterable, Identifiable {
         case .triggerQuick:
             return "在空面板和菜单栏「快捷运行」中显示；可以设置输入来源（剪贴板 / 选中文本 / 面板输入），也可以直接接脚本 / 动作卡片。"
         case .triggerDefault:
-            return "可选的特殊兜底触发卡片：当面板输入不是保留命令、也没有匹配任何关键词时，才由它接管，并把整段输入原样传给后面的卡片。它不需要填写关键词，但会优先于默认的 Bing / Google / 本地文件搜索；普通流程一般不需要添加它。"
+            return "可选的特殊兜底触发卡片：当面板输入不是保留命令、也没有匹配任何关键词时，才由它接管，并把整段输入原样传给后面的卡片。它不需要填写关键词，但会优先于设置中的默认结果；普通流程一般不需要添加它。"
         case .shell:
             return "运行内联 Shell 脚本（/bin/zsh -lc）。上游传入内容在 NICIAS_INPUT；连线上设置的自定义键值对会作为环境变量（$KEY）注入，例如 $API_KEY；stdout 作为输出传给后面的卡片。"
         case .scriptFile:
@@ -437,9 +437,9 @@ struct WorkflowNode: Codable, Identifiable, Equatable {
         return kind.title
     }
 
-    var displayIcon: String {
+    @MainActor var displayIcon: String {
         let custom = iconSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty, NSImage(systemSymbolName: custom, accessibilityDescription: nil) != nil { return custom }
+        if !custom.isEmpty, SystemSymbols.image(custom) != nil { return custom }
         return kind.icon
     }
 
@@ -797,22 +797,11 @@ struct Workflow: Codable, Identifiable, Equatable {
     }
 
     func reachableNodeIDs(from start: UUID) -> Set<UUID> {
-        var visited = Set<UUID>()
-        var queue = [start]
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
-            for edge in edges where edge.fromNodeID == current {
-                if visited.insert(edge.toNodeID).inserted {
-                    queue.append(edge.toNodeID)
-                }
-            }
-        }
-        return visited
+        WorkflowGraph(self).reachableNodeIDs(from: start)
     }
 
     func hasPaletteOutput(from triggerID: UUID) -> Bool {
-        let reachable = reachableNodeIDs(from: triggerID)
-        return nodes.contains { reachable.contains($0.id) && $0.kind == .outputPalette && $0.enabled }
+        WorkflowGraph(self).hasPaletteOutput(from: triggerID)
     }
 
     func canConnect(from: UUID, to: UUID) -> Bool {
@@ -870,5 +859,68 @@ struct Workflow: Codable, Identifiable, Equatable {
             return e
         }
         return copy
+    }
+}
+
+/// An ordered adjacency index for one immutable workflow snapshot.
+struct WorkflowGraph {
+    let nodes: [UUID: WorkflowNode]
+    let outgoing: [UUID: [WorkflowEdge]]
+
+    init(_ workflow: Workflow) {
+        nodes = Dictionary(workflow.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        outgoing = Dictionary(grouping: workflow.edges, by: \.fromNodeID)
+    }
+
+    func reachableNodeIDs(from start: UUID) -> Set<UUID> {
+        var visited = Set<UUID>()
+        var pending = [start]
+        while let current = pending.popLast() {
+            for edge in outgoing[current] ?? [] where visited.insert(edge.toNodeID).inserted {
+                pending.append(edge.toNodeID)
+            }
+        }
+        return visited
+    }
+
+    struct TriggerRequirements {
+        var selection = false
+        var screenshot = false
+        var palette = false
+    }
+
+    /// Match WorkflowEngine's depth-first order. A join reads only its first incoming
+    /// edge, and enabled terminal actions do not forward to their outgoing edges.
+    func requirements(from triggerID: UUID) -> TriggerRequirements {
+        var result = TriggerRequirements()
+        guard let trigger = nodes[triggerID], trigger.enabled, trigger.kind.isTrigger,
+              let first = outgoing[triggerID] else { return result }
+        result.selection = trigger.inputSourceKind == .selection
+        var visited = Set<UUID>()
+        var pending = Array(first.reversed())
+        while let edge = pending.popLast() {
+            guard let node = nodes[edge.toNodeID], visited.insert(node.id).inserted,
+                  !node.kind.isTrigger else { continue }
+            if edge.inputSourceKind == .selection { result.selection = true }
+            if node.enabled {
+                switch node.kind {
+                case .outputPalette:
+                    result.palette = true
+                    continue
+                case .copyToClipboard where !node.passThrough:
+                    continue
+                case .screenshot:
+                    result.screenshot = true
+                default:
+                    break
+                }
+            }
+            if let next = outgoing[node.id] { pending.append(contentsOf: next.reversed()) }
+        }
+        return result
+    }
+
+    func hasPaletteOutput(from triggerID: UUID) -> Bool {
+        requirements(from: triggerID).palette
     }
 }

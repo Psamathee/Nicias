@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import QuartzCore
+import ImageIO
 
 // MARK: - Apple Music actions (workbench action card)
 
@@ -52,22 +53,22 @@ enum AppleMusicAction: String, CaseIterable, Codable, Identifiable {
     var applescript: String {
         switch self {
         case .playPause:
-            return "tell application \"Music\" to playpause"
+            return "tell application \"/System/Applications/Music.app\" to playpause"
         case .play:
-            return "tell application \"Music\" to play"
+            return "tell application \"/System/Applications/Music.app\" to play"
         case .pause:
-            return "tell application \"Music\" to pause"
+            return "tell application \"/System/Applications/Music.app\" to pause"
         case .nextTrack:
-            return "tell application \"Music\" to next track"
+            return "tell application \"/System/Applications/Music.app\" to next track"
         case .previousTrack:
-            return "tell application \"Music\" to previous track"
+            return "tell application \"/System/Applications/Music.app\" to previous track"
         case .stop:
-            return "tell application \"Music\" to stop"
+            return "tell application \"/System/Applications/Music.app\" to stop"
         case .maxVolume:
-            return "tell application \"Music\"\n  set sound volume to 100\n  return sound volume\nend tell"
+            return "tell application \"/System/Applications/Music.app\"\n  set sound volume to 100\n  return sound volume\nend tell"
         case .muteToggle:
             return """
-            tell application "Music"
+            tell application "/System/Applications/Music.app"
               if mute then
                 set mute to false
               else
@@ -78,7 +79,7 @@ enum AppleMusicAction: String, CaseIterable, Codable, Identifiable {
             """
         case .volumeUp:
             return """
-            tell application "Music"
+            tell application "/System/Applications/Music.app"
               set v to (sound volume) + 10
               if v > 100 then set v to 100
               if v < 0 then set v to 0
@@ -88,7 +89,7 @@ enum AppleMusicAction: String, CaseIterable, Codable, Identifiable {
             """
         case .volumeDown:
             return """
-            tell application "Music"
+            tell application "/System/Applications/Music.app"
               set v to (sound volume) - 10
               if v > 100 then set v to 100
               if v < 0 then set v to 0
@@ -96,127 +97,6 @@ enum AppleMusicAction: String, CaseIterable, Codable, Identifiable {
               return v
             end tell
             """
-        }
-    }
-}
-
-enum AppleMusicController {
-    /// Executes one action through `/usr/bin/osascript`. Running the child process off the
-    /// main thread keeps the palette/workbench responsive while waiting for Music or the
-    /// one-time macOS Automation permission prompt.
-    static func perform(_ action: AppleMusicAction) async throws -> String {
-        let result = try await runOsascript(action.applescript)
-        guard result.exitCode == 0 else {
-            let combined = [result.stderr, result.stdout]
-                .joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw appleScriptError(combined, context: "Apple Music 动作「\(action.title)」失败",
-                                   fallback: "osascript 退出码 \(result.exitCode)")
-        }
-        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static let queuePlaylistName = "Nicias Queue"
-
-    /// Plays the selected song inside a temporary album-order playlist built from the
-    /// current album's tracks. Music's Next/Previous commands (including our Apple Music
-    /// action cards) then follow the album order instead of jumping to an unrelated track.
-    /// Using AppleScript avoids re-importing files that already live in the Music media folder.
-    static func play(queue: [URL], startIndex: Int) async throws {
-        guard !queue.isEmpty else { throw AppError("播放队列为空") }
-        let safeIndex = max(0, min(startIndex, queue.count - 1))
-        let selected = queue[safeIndex]
-        guard FileManager.default.fileExists(atPath: selected.path) else {
-            throw AppError("找不到音乐文件：\(selected.lastPathComponent)")
-        }
-        let script = makeQueueScript(queue: queue, selected: selected)
-        let result = try await runOsascript(script)
-        guard result.exitCode == 0 else {
-            let combined = [result.stderr, result.stdout]
-                .joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw appleScriptError(combined, context: "无法播放《\(selected.deletingPathExtension().lastPathComponent)》",
-                                   fallback: "osascript 退出码 \(result.exitCode)")
-        }
-    }
-
-    /// Builds the AppleScript that recreates the `Nicias Queue` user playlist in album
-    /// order, then plays the selected track inside it. Missing library entries are skipped
-    /// individually; the selected file still falls back to direct file playback.
-    static func makeQueueScript(queue: [URL], selected: URL, playlistName: String = queuePlaylistName) -> String {
-        func literal(_ raw: String) -> String {
-            let escaped = raw
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: "\\n")
-                .replacingOccurrences(of: "\r", with: "\\r")
-            return "\"\(escaped)\""
-        }
-        var lines: [String] = [
-            "set queueName to \(literal(playlistName))",
-            "tell application \"Music\"",
-            "  try",
-            "    delete (user playlists whose name is queueName)",
-            "  end try",
-            "  set queueList to make new user playlist with properties {name:queueName}",
-            "  set lib to library playlist 1"
-        ]
-        for url in queue {
-            lines.append("  try")
-            lines.append("    set libTrack to (first file track of lib whose location is POSIX file \(literal(url.path)))")
-            lines.append("    duplicate libTrack to queueList")
-            lines.append("  end try")
-        }
-        lines.append(contentsOf: [
-            "  set shuffle enabled to false",
-            "  set played to false",
-            "  try",
-            "    set chosenTrack to (first file track of queueList whose location is POSIX file \(literal(selected.path)))",
-            "    play chosenTrack",
-            "    set played to true",
-            "  end try",
-            "  if not played then",
-            "    play (POSIX file \(literal(selected.path)))",
-            "  end if",
-            "end tell"
-        ])
-        return lines.joined(separator: "\n")
-    }
-
-    private static func appleScriptError(_ combined: String, context: String, fallback: String) -> AppError {
-        let lower = combined.lowercased()
-        if combined.contains("-1743") || combined.contains("-10004") ||
-            lower.contains("not authorized") || lower.contains("not allowed") ||
-            combined.contains("不允许") {
-            return AppError("需要自动化权限：请到 系统设置 → 隐私与安全性 → 自动化 中允许 Nicias 控制「音乐」，然后重试。")
-        }
-        return AppError("\(context)：\(snippet(combined.isEmpty ? fallback : combined, limit: 150))")
-    }
-
-    private static func runOsascript(_ script: String) async throws -> (exitCode: Int32, stdout: String, stderr: String) {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(exitCode: Int32, stdout: String, stderr: String), Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                process.arguments = ["-e", script]
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-                process.standardInput = FileHandle.nullDevice
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: AppError("无法启动 osascript：\(error.localizedDescription)"))
-                    return
-                }
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                let out = String(data: outData, encoding: .utf8) ?? ""
-                let err = String(data: errData, encoding: .utf8) ?? ""
-                continuation.resume(returning: (process.terminationStatus, out, err))
-            }
         }
     }
 }
@@ -233,12 +113,17 @@ struct MusicTrack: Identifiable, Equatable, Sendable {
     let trackNumber: Int?
     let format: String
     var albumTrackCount: Int
+    var discNumber: Int? = nil
+    var albumDiscCount = 1
+    var discTrackCount = 0
+    var disc: Int { discNumber ?? 1 }
+    var showsDisc: Bool { albumDiscCount > 1 || disc > 1 }
 
     /// Album grouping is based on the Music media folder structure (Artist/Album/file), not
     /// on the per-track artist tag: collaboration tracks ("Delain feat. …") still belong to
     /// the same album folder and must stay under one album entry.
     var albumKey: String {
-        url.deletingLastPathComponent().standardizedFileURL.path.lowercased()
+        MusicPosition.albumFolder(url).url.standardizedFileURL.path.lowercased()
     }
 
     var searchTitle: String { title.lowercased() }
@@ -263,6 +148,8 @@ struct MusicAlbum: Identifiable, Equatable, Sendable {
     let tracks: [MusicTrack]
 
     var trackCount: Int { tracks.count }
+    var discCount: Int { tracks.first?.albumDiscCount ?? 1 }
+    var trackSummary: String { discCount > 1 ? "\(discCount) CD · \(trackCount) 首" : "\(trackCount) 首" }
     var totalDuration: TimeInterval { tracks.reduce(0) { $0 + max(0, $1.duration) } }
     var averageDuration: TimeInterval { trackCount > 0 ? totalDuration / Double(trackCount) : 0 }
     var artworkTrack: MusicTrack? { tracks.first }
@@ -302,8 +189,11 @@ enum MusicLibrarySearch {
     /// - otherwise falls back to album+artist and finally combined track-field matches.
     static func search(_ tracks: [MusicTrack], query: String, limit: Int) -> MusicSearchResult {
         let albums = albumGroups(from: tracks)
+        return search(albums: albums, totalTracks: tracks.count, query: query, limit: limit)
+    }
+
+    static func search(albums: [MusicAlbum], totalTracks: Int, query: String, limit: Int) -> MusicSearchResult {
         let totalAlbums = albums.count
-        let totalTracks = tracks.count
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = trimmed.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         if tokens.isEmpty {
@@ -334,17 +224,20 @@ enum MusicLibrarySearch {
             let songHits: [(track: MusicTrack, score: Int)]
         }
 
-        let infos: [Info] = albums.map { album in
+        var infos = [Info]()
+        infos.reserveCapacity(albums.count)
+        for album in albums {
+            if Task.isCancelled { return cap([], limit: limit, totalAlbums: totalAlbums, totalTracks: totalTracks) }
             var hits: [(track: MusicTrack, score: Int)] = []
             for track in album.tracks {
                 if let score = matchScore(track.searchTitle) {
                     hits.append((track, score))
                 }
             }
-            return Info(album: album,
-                        albumScore: matchScore(album.searchTitle),
-                        artistScore: matchScore(album.searchArtist),
-                        songHits: hits)
+            infos.append(Info(album: album,
+                              albumScore: matchScore(album.searchTitle),
+                              artistScore: matchScore(album.searchArtist),
+                              songHits: hits))
         }
 
         // 1. Artist hit → list all albums by the matched artist(s), collapsed.
@@ -404,6 +297,7 @@ enum MusicLibrarySearch {
 
         // 5. Fallback: tokens spread inside one song's title/artist/album.
         let fallback: [MusicAlbumResult] = infos.compactMap { info in
+            guard !Task.isCancelled else { return nil }
             let hits = info.album.tracks.filter { track in
                 matchScore(track.searchTitle + " " + track.searchArtist + " " + track.searchAlbum) != nil
             }
@@ -432,8 +326,16 @@ enum MusicLibrarySearch {
         var albums: [MusicAlbum] = []
         albums.reserveCapacity(buckets.count)
         for (key, group) in buckets {
-            let sortedTracks = group.sorted(by: trackOrder)
-            let folder = sortedTracks.first?.url.deletingLastPathComponent()
+            var sortedTracks = group.sorted(by: trackOrder)
+            var counts: [Int: Int] = [:]
+            for track in group { counts[track.disc, default: 0] += 1 }
+            for index in sortedTracks.indices {
+                let disc = sortedTracks[index].disc
+                sortedTracks[index].albumDiscCount = counts.count
+                sortedTracks[index].discTrackCount = counts[disc] ?? 0
+                sortedTracks[index].albumTrackCount = group.count
+            }
+            let folder = sortedTracks.first.map { MusicPosition.albumFolder($0.url).url }
             let folderAlbum = folder?.lastPathComponent ?? ""
             let folderArtist = folder?.deletingLastPathComponent().lastPathComponent ?? ""
             let title = mostCommon(sortedTracks.map { $0.album }, fallback: folderAlbum)
@@ -498,6 +400,7 @@ enum MusicLibrarySearch {
     }
 
     private static func trackOrder(_ lhs: MusicTrack, _ rhs: MusicTrack) -> Bool {
+        if lhs.disc != rhs.disc { return lhs.disc < rhs.disc }
         let l = lhs.trackNumber ?? Int.max
         let r = rhs.trackNumber ?? Int.max
         if l != r { return l < r }
@@ -512,25 +415,58 @@ enum MusicLibrarySearch {
 actor MusicLibraryIndex {
     static let shared = MusicLibraryIndex()
 
+    private var albums: [MusicAlbum]?
     private var cached: [MusicTrack]?
     private var loadTask: Task<[MusicTrack], Never>?
+    private var readers = Set<UUID>()
+    private let scan: @Sendable () async -> [MusicTrack]
 
-    func tracks() async -> [MusicTrack] {
-        if let cached = cached { return cached }
-        if let task = loadTask { return await task.value }
-        let task = Task.detached(priority: .userInitiated) {
-            await MusicLibraryIndex.scanLibrary()
-        }
-        loadTask = task
-        let result = await task.value
-        cached = result
-        loadTask = nil
-        return result
+    init(scan: @escaping @Sendable () async -> [MusicTrack] = { await MusicLibraryIndex.scanLibrary() }) {
+        self.scan = scan
     }
 
-    /// Test/refresh helper: drops the in-memory index and scans again.
+    func tracks() async -> [MusicTrack] {
+        guard !Task.isCancelled else { return [] }
+        if let cached { return cached }
+        let id = UUID()
+        let task = loadTask ?? Task.detached(priority: .userInitiated, operation: scan)
+        loadTask = task
+        readers.insert(id)
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.removeReader(id) }
+        }
+        readers.remove(id)
+        guard !task.isCancelled else { return [] }
+        if loadTask == task {
+            cached = result
+            loadTask = nil
+        }
+        return Task.isCancelled ? [] : result
+    }
+
+    // A reopened panel may already be sharing this scan when cancellation arrives.
+    private func removeReader(_ id: UUID) {
+        guard readers.remove(id) != nil, readers.isEmpty else { return }
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    func catalog() async -> [MusicAlbum] {
+        if let albums { return albums }
+        let result = await tracks()
+        guard !Task.isCancelled, cached != nil else { return [] }
+        if let albums { return albums }
+        let groups = MusicLibrarySearch.albumGroups(from: result)
+        albums = groups
+        return groups
+    }
+
     func reload() async -> [MusicTrack] {
+        albums = nil
         cached = nil
+        readers.removeAll()
         loadTask?.cancel()
         loadTask = nil
         return await tracks()
@@ -561,6 +497,7 @@ actor MusicLibraryIndex {
                 options: [.skipsHiddenFiles, .skipsPackageDescendants]
             ) else { continue }
             while let url = enumerator.nextObject() as? URL {
+                guard !Task.isCancelled else { return [] }
                 guard audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 let path = url.path
                 if seen.insert(path).inserted { urls.append(url) }
@@ -569,23 +506,8 @@ actor MusicLibraryIndex {
         guard !urls.isEmpty else { return [] }
 
         let raw = await loadMetadata(for: urls, concurrency: 8)
-        var counts: [String: Int] = [:]
-        for track in raw {
-            counts[track.albumKey, default: 0] += 1
-        }
-        var tracks = raw.map { track -> MusicTrack in
-            var copy = track
-            copy.albumTrackCount = counts[track.albumKey] ?? 1
-            return copy
-        }
-        tracks.sort { lhs, rhs in
-            let t = lhs.title.localizedStandardCompare(rhs.title)
-            if t != .orderedSame { return t == .orderedAscending }
-            let a = lhs.artist.localizedStandardCompare(rhs.artist)
-            if a != .orderedSame { return a == .orderedAscending }
-            return lhs.album.localizedStandardCompare(rhs.album) == .orderedAscending
-        }
-        return tracks
+        guard !Task.isCancelled else { return [] }
+        return raw
     }
 
     private static func loadMetadata(for urls: [URL], concurrency: Int) async -> [MusicTrack] {
@@ -603,7 +525,7 @@ actor MusicLibraryIndex {
             }
             while let (index, track) = await group.next() {
                 out[index] = track
-                if next < count {
+                if next < count && !Task.isCancelled {
                     let i = next
                     next += 1
                     let url = urls[i]
@@ -619,11 +541,11 @@ actor MusicLibraryIndex {
     }
 
     private static func readTrack(_ url: URL) async -> MusicTrack {
-        let folder = url.deletingLastPathComponent()
+        let parsedName = MusicPosition(url)
+        let folder = parsedName.folder
         let albumFolder = folder.lastPathComponent
         let artistFolder = folder.deletingLastPathComponent().lastPathComponent
         let baseName = url.deletingPathExtension().lastPathComponent
-        let parsedName = parseLeadingTrackNumber(baseName)
 
         var title = ""
         var artist = ""
@@ -650,6 +572,7 @@ actor MusicLibraryIndex {
             }
         }
 
+        let numbers = await parsedName.numbers(in: asset)
         let fallbackTitle = parsedName.title.isEmpty ? baseName : parsedName.title
         return MusicTrack(
             id: url.path,
@@ -658,94 +581,66 @@ actor MusicLibraryIndex {
             artist: artist.isEmpty ? artistFolder : artist,
             album: album.isEmpty ? albumFolder : album,
             duration: duration,
-            trackNumber: parsedName.track,
+            trackNumber: numbers.track,
             format: url.pathExtension.uppercased(),
-            albumTrackCount: 1
+            albumTrackCount: 1,
+            discNumber: numbers.disc
         )
-    }
-
-    /// Music's media folder stores files as `03 Song Title.m4a` (or `1-03 Title`). The
-    /// container metadata does not expose a common track-number key, so the leading number
-    /// is a useful fallback for the "曲目" stat in the preview.
-    private static func parseLeadingTrackNumber(_ name: String) -> (track: Int?, title: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let regex = try? NSRegularExpression(pattern: #"^(\d{1,3})(?:\s*[-._]\s*(\d{1,3}))?[\s._-]+"#) else {
-            return (nil, trimmed)
-        }
-        let ns = trimmed as NSString
-        guard let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) else {
-            return (nil, trimmed)
-        }
-        let first = Int(ns.substring(with: match.range(at: 1)))
-        let secondRange = match.range(at: 2)
-        let number = secondRange.location != NSNotFound ? Int(ns.substring(with: secondRange)) : first
-        let rest = ns.substring(from: match.range.location + match.range.length)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (number, rest.isEmpty ? trimmed : rest)
     }
 }
 
 /// Memory-only album-art cache. Artwork is read from a song's metadata only when that song
 /// is selected, and at most a handful of covers are kept in RAM. Nothing is written to disk.
+@MainActor
 final class MusicArtworkCache {
     static let shared = MusicArtworkCache()
 
     private let cache = NSCache<NSString, NSImage>()
     private var missing = Set<String>()
-    private let lock = NSLock()
-
     private init() {
         cache.countLimit = 24
         cache.totalCostLimit = 64 * 1024 * 1024
     }
 
-    private func withLock<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-    }
-
     func cachedImage(for track: MusicTrack) -> NSImage? {
-        let key = track.albumKey
-        return withLock {
-            if missing.contains(key) { return nil }
-            return cache.object(forKey: key as NSString)
-        }
+        cache.object(forKey: track.albumKey as NSString)
     }
 
     func purge() {
-        withLock {
-            cache.removeAllObjects()
-            missing.removeAll()
-        }
+        cache.removeAllObjects()
+        missing.removeAll()
+    }
+
+    // Decode a bounded preview off the main actor, even when the embedded original is huge.
+    @concurrent
+    private static func thumbnail(at url: URL) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        guard let items = try? await asset.load(.commonMetadata),
+              let item = items.first(where: { $0.commonKey == .commonKeyArtwork }) else { return nil }
+        guard !Task.isCancelled, let data = try? await item.load(.dataValue), !Task.isCancelled,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 768
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     func artwork(for track: MusicTrack) async -> NSImage? {
         let key = track.albumKey
-        let initial: (image: NSImage?, missing: Bool) = withLock {
-            if let existing = cache.object(forKey: key as NSString) { return (existing, false) }
-            return (nil, missing.contains(key))
+        if let image = cachedImage(for: track) { return image }
+        guard !missing.contains(key) else { return nil }
+        let thumbnail = await Self.thumbnail(at: track.url)
+        guard !Task.isCancelled else { return nil }
+        guard let thumbnail else {
+            missing.insert(key)
+            return nil
         }
-        if let existing = initial.image { return existing }
-        if initial.missing { return nil }
-
-        let asset = AVURLAsset(url: track.url)
-        var image: NSImage?
-        if let items = try? await asset.load(.commonMetadata),
-           let artItem = items.first(where: { $0.commonKey == .commonKeyArtwork }),
-           let data = try? await artItem.load(.dataValue),
-           let decoded = NSImage(data: data) {
-            image = decoded
-        }
-
-        withLock {
-            if let image = image {
-                let cost = max(1, Int(image.size.width * image.size.height * 4))
-                cache.setObject(image, forKey: key as NSString, cost: cost)
-            } else {
-                missing.insert(key)
-            }
-        }
+        let image = NSImage(cgImage: thumbnail, size: .zero)
+        let cost = thumbnail.bytesPerRow * thumbnail.height
+        cache.setObject(image, forKey: key as NSString, cost: cost)
         return image
     }
 }
@@ -904,8 +799,10 @@ final class MusicPreviewView: NSView {
         artistLabel.stringValue = track.artist.isEmpty ? "未知艺人" : track.artist
         albumLabel.stringValue = track.album.isEmpty ? "未知专辑" : track.album
         durationBox.set(caption: "时长", value: MusicTrack.formatDuration(track.duration))
-        let albumTotal = max(track.albumTrackCount, track.trackNumber ?? 0)
-        if let number = track.trackNumber {
+        let albumTotal = track.albumTrackCount
+        if track.showsDisc {
+            trackBox.set(caption: "CD \(track.disc) · 曲目", value: "\(track.trackNumber.map(String.init) ?? "—") / \(track.discTrackCount)")
+        } else if let number = track.trackNumber {
             trackBox.set(caption: "曲目", value: "\(number) / \(max(albumTotal, number))")
         } else {
             trackBox.set(caption: "曲目", value: albumTotal > 0 ? "— / \(albumTotal)" : "—")
@@ -921,7 +818,7 @@ final class MusicPreviewView: NSView {
         currentTrack = nil
         titleLabel.stringValue = album.title
         artistLabel.stringValue = album.artist
-        albumLabel.stringValue = "专辑 · \(album.trackCount) 首"
+        albumLabel.stringValue = "专辑 · \(album.trackSummary)"
         durationBox.set(caption: "总时长", value: MusicTrack.formatDuration(album.totalDuration))
         trackBox.set(caption: "歌曲数量", value: "\(album.trackCount) 首")
         albumTracksBox.set(caption: "平均时长", value: MusicTrack.formatDuration(album.averageDuration))

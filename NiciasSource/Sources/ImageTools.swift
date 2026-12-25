@@ -22,6 +22,15 @@ enum ImageTool {
 }
 
 enum ScreenshotCapture {
+    static func checkSelection(exitCode: Int32, stderr: String, bytes: Int) throws -> Bool {
+        if exitCode == 0 && bytes > 0 { return true }
+        let message = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Escape normally returns 1 with no error output.
+        if message.isEmpty && (exitCode == 1 || exitCode == 0) { return false }
+        let reason = message.isEmpty ? "退出码 \(exitCode)" : String(message.prefix(160))
+        throw AppError("系统截图失败（\(reason)）。请检查 Nicias 的屏幕录制权限。")
+    }
+
     /// Captures a selected screen region into a persistent temporary PNG and returns its path.
     /// Used by the「动作 · 截图」card, whose output is the image file path rather than image bytes.
     static func captureSelectionFile() async throws -> URL? {
@@ -36,25 +45,15 @@ enum ScreenshotCapture {
             }
         }
         let url = dir.appendingPathComponent("screenshot-\(UUID().uuidString).png")
-        let ok: Bool = try await withCheckedThrowingContinuation { continuation in
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            task.arguments = ["-s", "-x", "-t", "png", url.path]
-            task.standardInput = FileHandle.nullDevice
-            task.standardOutput = FileHandle.nullDevice
-            task.standardError = FileHandle.nullDevice
-            task.terminationHandler = { proc in
-                let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-                continuation.resume(returning: proc.terminationStatus == 0 && size > 0)
-            }
-            do {
-                try task.run()
-            } catch {
-                continuation.resume(throwing: AppError("无法启动截图：\(error.localizedDescription)"))
-            }
-        }
-        if !ok { try? fm.removeItem(at: url) }
-        return ok ? url : nil
+        var keepFile = false
+        defer { if !keepFile { try? fm.removeItem(at: url) } }
+        let result = try await WorkflowProcess.capture(executable: URL(fileURLWithPath: "/usr/sbin/screencapture"),
+                                                       arguments: ["-i", "-s", "-x", "-t", "png", url.path])
+        try Task.checkCancellation()
+        let attrs = try? fm.attributesOfItem(atPath: url.path)
+        guard try checkSelection(exitCode: result.exitCode, stderr: result.stderr,
+                                 bytes: (attrs?[.size] as? NSNumber)?.intValue ?? 0) else { return nil }
+        keepFile = true
+        return url
     }
 }

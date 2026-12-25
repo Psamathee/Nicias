@@ -12,10 +12,66 @@ enum ParsedQuery: Equatable {
     case calculator(expression: String, result: String)
 }
 
+/// Rebuild only when workflows change. Preserve the first enabled match in display order.
+struct PaletteTriggerIndex {
+    private struct Match {
+        let workflowID: UUID
+        let triggerID: UUID
+        let requiresArgument: Bool
+        let showsResults: Bool
+
+        func query(_ text: String) -> ParsedQuery {
+            if showsResults {
+                return .workflowQuery(workflowID: workflowID, triggerID: triggerID, input: text)
+            }
+            return .runWorkflowCommand(workflowID: workflowID, triggerID: triggerID, typedArgument: text)
+        }
+    }
+
+    private var keywords: [String: Match] = [:]
+    private var fallback: Match?
+    private(set) var orderedKeywords: [String] = []
+
+    init(_ workflows: [Workflow]) {
+        for workflow in workflows where workflow.enabled {
+            let graph = WorkflowGraph(workflow)
+            for node in workflow.nodes where node.enabled {
+                if node.kind == .triggerKeyword {
+                    let keyword = node.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = keyword.lowercased()
+                    guard !key.isEmpty, keywords[key] == nil else { continue }
+                    orderedKeywords.append(keyword)
+                    keywords[key] = Match(workflowID: workflow.id, triggerID: node.id,
+                                          requiresArgument: node.requiresArgument,
+                                          showsResults: graph.hasPaletteOutput(from: node.id))
+                } else if node.kind == .triggerDefault && fallback == nil {
+                    fallback = Match(workflowID: workflow.id, triggerID: node.id, requiresArgument: true,
+                                     showsResults: graph.hasPaletteOutput(from: node.id))
+                }
+            }
+        }
+    }
+
+    func keyword(_ key: String, argument: String) -> ParsedQuery? {
+        guard let match = keywords[key] else { return nil }
+        if match.requiresArgument && argument.isEmpty {
+            return .workflowHelp(workflowID: match.workflowID, triggerID: match.triggerID)
+        }
+        return match.query(match.requiresArgument ? argument : "")
+    }
+
+    func defaultQuery(_ text: String) -> ParsedQuery? { fallback?.query(text) }
+}
+
+@MainActor
 enum QueryEngine {
     // MARK: Parsing
 
     static func parse(_ raw: String, config: AppConfig, workflows: [Workflow] = []) -> ParsedQuery {
+        parse(raw, index: PaletteTriggerIndex(workflows), config: config)
+    }
+
+    static func parse(_ raw: String, index: PaletteTriggerIndex, config: AppConfig = AppConfig()) -> ParsedQuery {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .empty }
         if trimmed == "settings" || trimmed == "设置" { return .command(.openSettings) }
@@ -25,30 +81,13 @@ enum QueryEngine {
         let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
 
         // Built-in file search prefix: find <keyword>
-        if first == "find" { return .fileSearch(rest) }
+        if config.builtIns.fileSearchEnabled && first == "find" { return .fileSearch(rest) }
 
-        let enabledWorkflows = workflows.filter { $0.enabled }
-        if !enabledWorkflows.isEmpty {
-            // 1. Keyword trigger cards from enabled workflows (first match wins).
-            for workflow in enabledWorkflows {
-                for node in workflow.nodes where node.enabled && node.kind == .triggerKeyword {
-                    let kw = node.keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !kw.isEmpty, kw == first else { continue }
-                    if node.requiresArgument && rest.isEmpty {
-                        return .workflowHelp(workflowID: workflow.id, triggerID: node.id)
-                    }
-                    let arg = node.requiresArgument ? rest : ""
-                    if workflow.hasPaletteOutput(from: node.id) {
-                        return .workflowQuery(workflowID: workflow.id, triggerID: node.id, input: arg)
-                    }
-                    return .runWorkflowCommand(workflowID: workflow.id, triggerID: node.id, typedArgument: arg)
-                }
-            }
-        }
+        if let match = index.keyword(first, argument: rest) { return match }
 
         // Built-in calculator: after explicit workflow keywords, before default fallback
         // trigger cards, so arithmetic still works when a fallback lookup flow is installed.
-        if Calculator.looksLikeMath(trimmed) {
+        if config.builtIns.calculatorEnabled && Calculator.looksLikeMath(trimmed) {
             if let result = Calculator.result(for: trimmed) {
                 return .calculator(expression: Calculator.displayExpression(trimmed), result: result)
             }
@@ -57,63 +96,33 @@ enum QueryEngine {
             return .defaultSearch(trimmed)
         }
 
-        if !enabledWorkflows.isEmpty {
-            // 2. Default fallback trigger card.
-            for workflow in enabledWorkflows {
-                for node in workflow.nodes where node.enabled && node.kind == .triggerDefault {
-                    if workflow.hasPaletteOutput(from: node.id) {
-                        return .workflowQuery(workflowID: workflow.id, triggerID: node.id, input: trimmed)
-                    }
-                    return .runWorkflowCommand(workflowID: workflow.id, triggerID: node.id, typedArgument: trimmed)
-                }
-            }
-        }
-
-        // Any other input gets the three default actions: Bing, Google, local file search.
-        return .defaultSearch(trimmed)
+        return index.defaultQuery(trimmed) ?? .defaultSearch(trimmed)
     }
 
     // MARK: Default search suggestions
 
-    static func webSearchURL(base: String, query: String) -> URL? {
-        var comps = URLComponents(string: base)
-        comps?.queryItems = [URLQueryItem(name: "q", value: query)]
-        return comps?.url
-    }
-
-    static func defaultSearchItems(for rawQuery: String, config: AppConfig, thirdSubtitle: String? = nil) -> [ResultItem] {
+    static func defaultSearchItems(for rawQuery: String, config: AppConfig) -> [ResultItem] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = snippet(query, limit: 60)
-        var items: [ResultItem] = []
-        if let bing = webSearchURL(base: "https://www.bing.com/search", query: query) {
-            items.append(ResultItem(
-                title: "使用 Bing 搜索「\(shown)」",
-                subtitle: "在默认浏览器中打开 Bing 搜索结果（新标签页）",
-                icon: "globe",
-                tint: .systemTeal,
-                defaultAction: .none,
-                command: .openURL(bing)
-            ))
+        return config.builtIns.results.compactMap { row in
+            guard row.enabled else { return nil }
+            switch row.kind {
+            case .files:
+                guard config.builtIns.fileSearchEnabled else { return nil }
+                return ResultItem(title: "在 Mac 上查找「\(shown)」",
+                                  subtitle: "用 Spotlight 查找本地文件 · 按 ⇧ 或 ↵ 展开文件列表",
+                                  icon: "folder", tint: .systemOrange, defaultAction: .none,
+                                  command: .expandFileSearch(query))
+            case .web:
+                guard !row.displayName.isEmpty, let url = row.url(for: query) else { return nil }
+                let bing = row.template == SearchPreset.bing.template
+                return ResultItem(title: "使用 \(row.displayName) 搜索「\(shown)」",
+                                  subtitle: "在默认浏览器中打开 · \(url.host ?? row.displayName)",
+                                  icon: bing ? "globe" : "magnifyingglass.circle.fill",
+                                  tint: bing ? .systemTeal : .systemBlue, defaultAction: .none,
+                                  command: .openURL(url))
+            }
         }
-        if let google = webSearchURL(base: "https://www.google.com/search", query: query) {
-            items.append(ResultItem(
-                title: "使用 Google 搜索「\(shown)」",
-                subtitle: "在默认浏览器中打开 Google 搜索结果（新标签页）",
-                icon: "magnifyingglass.circle.fill",
-                tint: .systemBlue,
-                defaultAction: .none,
-                command: .openURL(google)
-            ))
-        }
-        items.append(ResultItem(
-            title: "在 Mac 上查找「\(shown)」",
-            subtitle: thirdSubtitle ?? "用 Spotlight 查找本地文件 · 按 ⇧ 或 ↵ 展开文件列表",
-            icon: "folder",
-            tint: .systemOrange,
-            defaultAction: .none,
-            command: .expandFileSearch(query)
-        ))
-        return items
     }
 
     // MARK: Quick commands
@@ -149,7 +158,7 @@ enum QueryEngine {
         let subtitle = sub1Raw.isEmpty ? defaultSubtitle : expandTriggerPaletteText(sub1Raw, keyword: trigger.keyword, workflow: workflow)
         let subtitle2 = sub2Raw.isEmpty ? "" : expandTriggerPaletteText(sub2Raw, keyword: trigger.keyword, workflow: workflow)
         let customIcon = trigger.iconSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCustomIcon = !customIcon.isEmpty && NSImage(systemSymbolName: customIcon, accessibilityDescription: nil) != nil
+        let hasCustomIcon = !customIcon.isEmpty && SystemSymbols.image(customIcon) != nil
         let icon = hasCustomIcon ? customIcon : workflow.iconSymbol
         let iconPath = hasCustomIcon ? nil : WorkflowStore.shared.iconURL(for: workflow.id)?.path
         var item = ResultItem(
@@ -204,7 +213,8 @@ enum QueryEngine {
         )
     }
 
-    static func execute(_ parsed: ParsedQuery, config: AppConfig, workflows: [Workflow] = []) async throws -> [ResultItem] {
+    /// These suggestions involve no asynchronous work or external actions.
+    static func suggestions(for parsed: ParsedQuery, config: AppConfig, workflows: [Workflow]) -> [ResultItem]? {
         switch parsed {
         case .empty:
             // Initial palette has only the dialog and the "open workbench" entry.
@@ -214,8 +224,6 @@ enum QueryEngine {
         case .calculator(let expression, let result):
             return [calculatorItem(expression: expression, result: result)] +
                 defaultSearchItems(for: expression, config: config)
-        case .fileSearch(let query):
-            return await FileSearchService.searchItems(query)
         case .command(let command):
             return [makeCommandItem(command, config: config)]
         case .workflowHelp(let workflowID, let triggerID):
@@ -232,6 +240,22 @@ enum QueryEngine {
                 defaultSubtitle: "输入内容，例如：\(example)\(note.isEmpty ? "" : " · \(note)")",
                 valid: false
             )]
+        case .runWorkflowCommand(let workflowID, let triggerID, let typedArgument):
+            guard let workflow = workflows.first(where: { $0.id == workflowID }),
+                  let node = workflow.node(triggerID) else {
+                return [.error("工作流不存在", "可能已在工作台里被删除")]
+            }
+            return [workflowCommandItem(workflow: workflow, trigger: node, typedArgument: typedArgument)]
+        case .fileSearch, .workflowQuery:
+            return nil
+        }
+    }
+
+    static func execute(_ parsed: ParsedQuery, config: AppConfig, workflows: [Workflow] = []) async throws -> [ResultItem] {
+        try Task.checkCancellation()
+        switch parsed {
+        case .fileSearch(let query):
+            return await FileSearchService.searchItems(query)
         case .workflowQuery(let workflowID, let triggerID, let inputText):
             guard let workflow = workflows.first(where: { $0.id == workflowID }),
                   workflow.node(triggerID) != nil else {
@@ -256,12 +280,8 @@ enum QueryEngine {
                 )]
             }
             return [.error("工作流没有输出", "请在工作台检查连线和结果输出卡片")]
-        case .runWorkflowCommand(let workflowID, let triggerID, let typedArgument):
-            guard let workflow = workflows.first(where: { $0.id == workflowID }),
-                  let node = workflow.node(triggerID) else {
-                return [.error("工作流不存在", "可能已在工作台里被删除")]
-            }
-            return [workflowCommandItem(workflow: workflow, trigger: node, typedArgument: typedArgument)]
+        default:
+            return suggestions(for: parsed, config: config, workflows: workflows) ?? []
         }
     }
 }
